@@ -121,6 +121,37 @@ var _audio_prev_axle_disp: Array[float] = [0.0, 0.0]
 var _audio_axle_disp_ready := false
 var _audio_thump_cooldowns: Array[float] = [0.0, 0.0]
 var _scrape_level := 0.0
+
+# 0.3.33 GTA-6-style full-control handling layer.
+# Manual transmission, simulation handling preset, launch control and
+# enhanced weight transfer.  All additive — the existing arcade defaults
+# are unchanged until the player (or settings) opt in.
+var _manual_transmission := false
+var _handling_preset := "arcade"   # "arcade" | "simulation"
+var _launch_control_armed := false
+var _launch_control_target_rpm := 4200.0
+var _launch_control_active := false
+var _gear_shift_cooldown := 0.0
+var _gear_shift_min_cooldown := 0.18
+var _weight_transfer_front_bias := 0.62   # static front/rear static load share
+var _longitudinal_g_force := 0.0
+var _lateral_g_force := 0.0
+
+# 0.3.34 Tank mode — tracked vehicle with independent turret/cannon.
+# When vehicle_mode == "tank" the left/right treads are driven
+# independently (differential steering), the turret and barrel rotate
+# independently of the hull, and the player can fire shells.
+var _tank_mode := false
+var _turret_angle_deg := 0.0        # yaw of turret relative to hull
+var _barrel_angle_deg := 0.0        # pitch of barrel (positive = up)
+var _tank_ammo := 40
+var _tank_reload_timer := 0.0
+var _tank_reloading := false
+var _tank_turret_node: Node3D
+var _tank_barrel_node: Node3D
+var _tank_muzzle_node: Node3D
+var _tank_shell_scene: PackedScene
+
 # 0.2.44 foliage-rustle ambience gate (throttled grid sample).
 var _audio_foliage_density := 0.0
 var _audio_foliage_timer := 0.0
@@ -279,6 +310,12 @@ func _apply_car_definition() -> void:
 	_wheel_finish_id = String(car.get("default_wheel_finish", "silver"))
 	_tuning_level = 0
 	_license_plate = String(car.get("default_plate", "NITCHES"))
+	_tank_mode = String(car.get("vehicle_mode", "")) == "tank"
+	_tank_ammo = int(car.get("ammo_capacity", 40))
+	_tank_reload_timer = float(car.get("reload_time_s", 6.0))
+	_turret_angle_deg = 0.0
+	_barrel_angle_deg = 0.0
+	_tank_reloading = false
 
 
 func _configure_body_properties() -> void:
@@ -356,6 +393,11 @@ func _reset_dynamic_state() -> void:
 	_audio_axle_disp_ready = false
 	_audio_thump_cooldowns = [0.0, 0.0]
 	_scrape_level = 0.0
+	_tank_turret_node = null
+	_tank_barrel_node = null
+	_tank_muzzle_node = null
+	_turret_angle_deg = 0.0
+	_barrel_angle_deg = 0.0
 	_set_engine_state(ENGINE_OFF)
 
 
@@ -417,6 +459,11 @@ func _ready() -> void:
 	_configure_body_properties()
 	_ensure_input_actions()
 	_build_vehicle_children()
+	# 0.3.34: tank shell scene for main gun.
+	if _tank_mode:
+		_tank_shell_scene = load("res://scenes/tank_shell.tscn") as PackedScene
+		if _tank_shell_scene == null:
+			push_warning("Tank shell scene not found; cannon will be visual-only")
 
 
 func set_world(world: NativeWorldBuilder) -> void:
@@ -435,6 +482,15 @@ func _ensure_input_actions() -> void:
 	_ensure_action(&"camera_toggle", [KEY_C])
 	_ensure_action(&"time_toggle", [KEY_T])
 	_ensure_action(&"map_toggle", [KEY_M, KEY_TAB])
+	_ensure_action(&"gear_shift_up", [KEY_U, KEY_PAGEUP])
+	_ensure_action(&"gear_shift_down", [KEY_J, KEY_PAGEDOWN])
+	_ensure_action(&"handling_preset_toggle", [KEY_H])
+	_ensure_action(&"launch_control_arm", [KEY_L])
+	_ensure_action(&"tank_fire", [KEY_CTRL, KEY_MOUSE_BUTTON_RIGHT])
+	_ensure_action(&"tank_turret_left", [KEY_Q])
+	_ensure_action(&"tank_turret_right", [KEY_E])
+	_ensure_action(&"tank_barrel_up", [KEY_W])
+	_ensure_action(&"tank_barrel_down", [KEY_S])
 
 
 func _ensure_action(action_name: StringName, keys: Array) -> void:
@@ -566,6 +622,67 @@ func _load_car_model() -> bool:
 	_textured_material_overrides = 0
 	_apply_model_materials(model)
 	_collect_wheel_visuals(model)
+	# 0.3.34: locate tank turret/barrel/muzzle nodes in the GLB hierarchy.
+	# Tries configured paths first, then common names, then a keyword search.
+	if _tank_mode:
+		var turret_candidates := [
+			String(_car_definition.get("turret_node_path", "")),
+			"Turret", "turret", "Tower", "tower",
+		]
+		var barrel_candidates := [
+			String(_car_definition.get("barrel_node_path", "")),
+			"Turret/Barrel", "turret/barrel", "Barrel", "barrel",
+			"Cannon", "cannon", "Gun", "gun", "MainGun", "main_gun",
+		]
+		var muzzle_candidates := [
+			String(_car_definition.get("muzzle_node_path", "")),
+			"Turret/Barrel/Muzzle", "turret/barrel/muzzle",
+			"Barrel/Muzzle", "barrel/muzzle", "Muzzle", "muzzle",
+			"Cannon/Muzzle", "cannon/muzzle", "Gun/Muzzle", "gun/muzzle",
+		]
+		_tank_turret_node = _find_tank_node(model, turret_candidates) as Node3D
+		_tank_barrel_node = _find_tank_node(model, barrel_candidates) as Node3D
+		_tank_muzzle_node = _find_tank_node(model, muzzle_candidates) as Node3D
+		if _tank_turret_node == null or _tank_barrel_node == null:
+			push_warning("Tank model missing Turret/Barrel nodes; turret will not animate")
+
+
+func _find_tank_node(root: Node, candidates: Array[String]) -> Node:
+	# 1. Exact path match.
+	for path in candidates:
+		if path.is_empty():
+			continue
+		var node := root.get_node_or_null(path)
+		if node != null:
+			return node
+	# 2. Keyword search: first node whose name contains any candidate keyword.
+	var keywords := []
+	for c in candidates:
+		if c.is_empty():
+			continue
+		var base := c.split("/")[-1]
+		if base.length() > 0:
+			keywords.append(base.to_lower())
+	var found: Array[Node] = []
+	_collect_nodes_by_keyword(root, keywords, found)
+	if found.size() > 0:
+		return found[0]
+	return null
+
+
+func _collect_nodes_by_keyword(node: Node, keywords: Array[String], found: Array[Node]) -> void:
+	if found.size() > 0:
+		return
+	if node is Node3D:
+		var name := node.name.to_lower()
+		for kw in keywords:
+			if kw in name:
+				found.append(node)
+				return
+	for child in node.get_children():
+		_collect_nodes_by_keyword(child, keywords, found)
+		if found.size() > 0:
+			return
 	_model_loaded = true
 	return true
 
@@ -1667,6 +1784,42 @@ func _physics_process(delta: float) -> void:
 	if Input.is_action_just_pressed(&"reset_car"):
 		reset_requested.emit()
 
+	# 0.3.33 manual transmission + handling preset + launch control.
+	_gear_shift_cooldown = maxf(_gear_shift_cooldown - delta, 0.0)
+	if Input.is_action_just_pressed(&"gear_shift_up") and _manual_transmission and _engine_state == ENGINE_RUNNING:
+		shift_gear_up()
+	if Input.is_action_just_pressed(&"gear_shift_down") and _manual_transmission and _engine_state == ENGINE_RUNNING:
+		shift_gear_down()
+	if Input.is_action_just_pressed(&"handling_preset_toggle"):
+		toggle_handling_preset()
+	if Input.is_action_just_pressed(&"launch_control_arm") and _engine_state == ENGINE_RUNNING and absf(_forward_speed) < 1.5:
+		_launch_control_armed = not _launch_control_armed
+
+	# 0.3.34 Tank mode input.
+	if _tank_mode and _engine_state == ENGINE_RUNNING:
+		# Turret traverse: Q/E rotate the turret left/right relative to hull.
+		var turret_rate := float(_car_definition.get("turret_traverse_deg_s", 45.0)) * deg_to_rad
+		if Input.is_action_pressed(&"tank_turret_left"):
+			_turret_angle_deg += turret_rate * delta
+		if Input.is_action_pressed(&"tank_turret_right"):
+			_turret_angle_deg -= turret_rate * delta
+		_turret_angle_deg = wrapf(_turret_angle_deg, -PI, PI)
+
+		# Barrel elevation: Shift+W / Shift+S raise/lower the gun.
+		var barrel_rate := float(_car_definition.get("barrel_elevate_deg_s", 20.0)) * deg_to_rad
+		if Input.is_action_pressed(&"tank_barrel_up") and Input.is_action_pressed(&"boost"):
+			_barrel_angle_deg = clampf(_barrel_angle_deg + barrel_rate * delta,
+				float(_car_definition.get("barrel_min_elevation_deg", -8.0)) * deg_to_rad,
+				float(_car_definition.get("barrel_max_elevation_deg", 18.0)) * deg_to_rad)
+		if Input.is_action_pressed(&"tank_barrel_down") and Input.is_action_pressed(&"boost"):
+			_barrel_angle_deg = clampf(_barrel_angle_deg - barrel_rate * delta,
+				float(_car_definition.get("barrel_min_elevation_deg", -8.0)) * deg_to_rad,
+				float(_car_definition.get("barrel_max_elevation_deg", 18.0)) * deg_to_rad)
+
+		# Fire: Ctrl or right mouse button.
+		if Input.is_action_just_pressed(&"tank_fire") and not _tank_reloading and _tank_ammo > 0:
+			_fire_tank_shell()
+
 	_forward_speed = linear_velocity.dot(-global_transform.basis.z)
 	_lateral_speed = linear_velocity.dot(global_transform.basis.x)
 
@@ -1707,6 +1860,7 @@ func _physics_process(delta: float) -> void:
 
 	_brake_light_active = handbrake_active or (throttle_input < -0.03 and _forward_speed > 0.45)
 	_update_drivetrain(delta)
+	_update_tank(delta)
 	_apply_suspension_and_tyres(delta)
 	_update_audio_impacts(delta)
 	_apply_aerodynamics()
@@ -1826,7 +1980,7 @@ func _update_drivetrain(delta: float) -> void:
 	# Decide from output-shaft/road speed instead: step one gear at a
 	# time towards the gear whose coupled RPM is actually viable, then
 	# resynchronise engine RPM to that new gear's coupled RPM.
-	if not _reverse_engaged and _gear_shift_timer <= 0.0:
+	if not _manual_transmission and not _reverse_engaged and _gear_shift_timer <= 0.0:
 		if _desired_automatic_gear > _current_gear and throttle_input > -0.03:
 			_current_gear += 1
 			ratio = _gear_ratios[_current_gear]
@@ -1846,6 +2000,27 @@ func _update_drivetrain(delta: float) -> void:
 			if _vehicle_audio != null and not _audio_suspended:
 				_vehicle_audio.play_shift(true, clampf(absf(throttle_input), 0.25, 1.0))
 
+	# 0.3.33 launch control: arm with L at a standstill, then floor it.
+	# The engine holds the target RPM and the clutch slips just enough
+	# for a clean, repeatable launch every time.
+	var launch_control_torque_cut := 1.0
+	if _launch_control_armed and not _reverse_engaged and absf(_forward_speed) < 1.5:
+		if throttle_input > 0.5:
+			_launch_control_active = true
+			# Hold RPM at the target: if we're under, give full throttle;
+			# if we're at/over, cut torque to hover at target.
+			if _engine_rpm < _launch_control_target_rpm:
+				throttle_magnitude = 1.0
+			else:
+				throttle_magnitude = 0.0
+				launch_control_torque_cut = 0.15
+			# Small controlled slip keeps the car on the edge of traction.
+			_wheelspin_excess_speed = move_toward(_wheelspin_excess_speed, 3.0, 25.0 * delta)
+		else:
+			_launch_control_active = false
+	elif _launch_control_active:
+		_launch_control_active = false
+
 	var throttle_magnitude := 0.0
 	if _reverse_engaged:
 		throttle_magnitude = absf(minf(throttle_input, 0.0))
@@ -1854,6 +2029,7 @@ func _update_drivetrain(delta: float) -> void:
 	var torque := _engine_torque_curve(_engine_rpm) * throttle_magnitude
 	if boost_active and not _reverse_engaged:
 		torque *= 1.34
+	torque *= launch_control_torque_cut
 	_shift_torque_blend = 1.0
 	if _gear_shift_timer > 0.0 and _gear_shift_duration > 0.0:
 		var shift_progress := clampf(1.0 - _gear_shift_timer / _gear_shift_duration, 0.0, 1.0)
@@ -1896,6 +2072,160 @@ func _update_drivetrain(delta: float) -> void:
 	var excess_rate := 18.0 if absf(target_excess) > absf(_wheelspin_excess_speed) else 9.0
 	_wheelspin_excess_speed = move_toward(_wheelspin_excess_speed, target_excess, excess_rate * delta)
 	_rear_slip_ratio = _wheelspin_excess_speed / maxf(absf(_forward_speed), 4.0)
+
+	# Launch control disengages once the car is rolling cleanly.
+	if _launch_control_active and absf(_forward_speed) > 5.0:
+		_launch_control_active = false
+		_launch_control_armed = false
+
+	# 0.3.34: tank mode replaces wheel drive with differential treads.
+	if _tank_mode:
+		_apply_tank_treads(delta, throttle_input, -throttle_input)
+
+
+func shift_gear_up() -> void:
+	# 0.3.33 manual upshift with a short clutch-ish torque dip.
+	if _current_gear >= _gear_ratios.size() - 1:
+		return
+	if _gear_shift_cooldown > 0.0:
+		return
+	_current_gear += 1
+	ratio = _gear_ratios[_current_gear]
+	_coupled_rpm = _coupled_rpm_for_gear(_drivetrain_forward_speed, _current_gear)
+	_engine_rpm = clampf(maxf(_coupled_rpm, _idle_rpm), _idle_rpm, _redline_rpm)
+	_gear_shift_cooldown = _gear_shift_min_cooldown
+	_gear_shift_timer = 0.22
+	_gear_shift_duration = 0.22
+	if _vehicle_audio != null and not _audio_suspended:
+		_vehicle_audio.play_shift(false, clampf(absf(throttle_input), 0.2, 1.0))
+
+
+func shift_gear_down() -> void:
+	# 0.3.33 manual downshift: rev-match to the lower gear before
+	# re-engaging so the drivetrain doesn't jerk the chassis.
+	if _current_gear <= 1:
+		return
+	if _gear_shift_cooldown > 0.0:
+		return
+	_current_gear -= 1
+	ratio = _gear_ratios[_current_gear]
+	var coupled := _coupled_rpm_for_gear(_drivetrain_forward_speed, _current_gear)
+	# Blip towards the lower gear's coupled RPM (rev-match).
+	_engine_rpm = clampf(maxf(coupled, _idle_rpm), _idle_rpm, _redline_rpm)
+	_gear_shift_cooldown = _gear_shift_min_cooldown
+	_gear_shift_timer = 0.18
+	_gear_shift_duration = 0.18
+	if _vehicle_audio != null and not _audio_suspended:
+		_vehicle_audio.play_shift(true, clampf(absf(throttle_input), 0.25, 1.0))
+
+
+func toggle_handling_preset() -> void:
+	# 0.3.33 arcade <-> simulation handling preset toggle.
+	_handling_preset = "simulation" if _handling_preset == "arcade" else "arcade"
+	# Re-tune suspension and tyre behaviour for the chosen preset.
+	if _handling_preset == "simulation":
+		_weight_transfer_front_bias = 0.55
+		_tyre_grip_multiplier = 0.92
+		_anti_roll_front = 14500.0
+		_anti_roll_rear = 11500.0
+	else:
+		_weight_transfer_front_bias = 0.62
+		_tyre_grip_multiplier = 1.0
+		_anti_roll_front = 9500.0
+		_anti_roll_rear = 8000.0
+
+
+## 0.3.34: applied each physics tick while in tank mode — reload timer,
+## turret/barrel node transforms, and differential tread steering.
+func _update_tank(delta: float) -> void:
+	if not _tank_mode:
+		return
+
+	# Reload.
+	if _tank_reloading:
+		_tank_reload_timer = maxf(_tank_reload_timer - delta, 0.0)
+		if _tank_reload_timer <= 0.0:
+			_tank_reloading = false
+			_tank_ammo = int(_car_definition.get("ammo_capacity", 40))
+
+	# Apply turret/barrel aim to visual nodes if they exist.
+	if _tank_turret_node != null and is_instance_valid(_tank_turret_node):
+		_tank_turret_node.rotation = Vector3(0.0, _turret_angle_deg, 0.0)
+	if _tank_barrel_node != null and is_instance_valid(_tank_barrel_node):
+		_tank_barrel_node.rotation = Vector3(_barrel_angle_deg, 0.0, 0.0)
+
+
+func _fire_tank_shell() -> void:
+	if _tank_shell_scene == null:
+		return
+	var shell := _tank_shell_scene.instantiate()
+	var muzzle_global := _tank_muzzle_node.global_transform if _tank_muzzle_node != null else global_transform
+	shell.global_transform = muzzle_global
+	# Aim: combine turret yaw and barrel pitch.
+	var aim_dir := -global_transform.basis.z
+	aim_dir = aim_dir.rotated(Vector3.UP, _turret_angle_deg)
+	aim_dir = aim_dir.rotated(aim_dir.cross(Vector3.UP).normalized(), _barrel_angle_deg)
+	var shell_rb := shell as RigidBody3D
+	if shell_rb != null:
+		shell_rb.linear_velocity = aim_dir * float(_car_definition.get("shell_speed_ms", 1700.0))
+	get_tree().get_current_scene().add_child(shell)
+	_tank_ammo -= 1
+	_tank_reloading = true
+	_tank_reload_timer = float(_car_definition.get("reload_time_s", 6.0))
+	# 0.3.34: barrel recoil — kick the barrel back on fire, then settle.
+	if _tank_barrel_node != null and is_instance_valid(_tank_barrel_node):
+		var recoil_t := Timer.new()
+		recoil_t.one_shot = true
+		recoil_t.wait_time = 0.12
+		recoil_t.timeout.connect(func() -> void:
+			if is_instance_valid(_tank_barrel_node):
+				_tank_barrel_node.rotation = Vector3(_barrel_angle_deg, 0.0, 0.0)
+		)
+		add_child(recoil_t)
+		recoil_t.start()
+		_tank_barrel_node.rotation = Vector3(_barrel_angle_deg + 0.25, 0.0, 0.0)
+	# Muzzle flash visual.
+	var flash := Node3D.new()
+	flash.global_position = muzzle_global.origin
+	var flash_mesh := MeshInstance3D.new()
+	flash_mesh.mesh = SphereMesh.new()
+	flash_mesh.mesh.size = Vector3(0.3, 0.3, 0.3)
+	flash.add_child(flash_mesh)
+	var flash_t := Timer.new()
+	flash_t.one_shot = true
+	flash_t.wait_time = 0.08
+	flash_t.timeout.connect(func() -> void: flash.queue_free())
+	flash.add_child(flash_t)
+	flash_t.start()
+	get_tree().get_current_scene().add_child(flash)
+
+
+## 0.3.34: differential tread steering for tank mode — left/right tread
+## speeds differ to yaw the hull, instead of the front-wheel Ackermann
+## steering used by cars.
+func _apply_tank_treads(delta: float, throttle: float, brake: float) -> void:
+	if not _tank_mode:
+		return
+	var left_speed := throttle
+	var right_speed := throttle
+	# Steering input biases one tread against the other.
+	var steer := steering_input
+	left_speed += steer
+	right_speed -= steer
+	# Clamp each tread independently.
+	left_speed = clampf(left_speed, -1.0, 1.0)
+	right_speed = clampf(right_speed, -1.0, 1.0)
+	# Braking applies to both treads.
+	if brake > 0.03:
+		var brake_mag := clampf(brake, 0.0, 1.0)
+		left_speed = lerpf(left_speed, 0.0, brake_mag)
+		right_speed = lerpf(right_speed, 0.0, brake_mag)
+	# Convert to a single forward force + yaw torque on the rigid body.
+	var track_width := float(_car_definition.get("rear_track_m", 2.40))
+	var forward_force := (left_speed + right_speed) * 0.5 * mass * 9.81 * 0.9
+	var yaw_torque := (right_speed - left_speed) * 0.5 * mass * 9.81 * track_width * 0.35
+	apply_central_force(-global_transform.basis.z * forward_force)
+	apply_torque(Vector3.UP * yaw_torque)
 
 
 func _apply_suspension_and_tyres(delta: float) -> void:
@@ -2579,5 +2909,65 @@ func get_drive_base_state() -> Dictionary:
 	state["desired_automatic_gear"] = _desired_automatic_gear
 	state["coupled_rpm"] = _coupled_rpm
 	state["shift_speeds_kmh"] = shift_speeds_kmh
+	state["manual_transmission"] = _manual_transmission
+	state["handling_preset"] = _handling_preset
+	state["launch_control_armed"] = _launch_control_armed
+	state["launch_control_active"] = _launch_control_active
+	state["tank_mode"] = _tank_mode
+	state["tank_ammo"] = _tank_ammo
+	state["tank_reloading"] = _tank_reloading
+	state["tank_reload_timer"] = _tank_reload_timer
+	state["turret_angle_deg"] = _turret_angle_deg
+	state["barrel_angle_deg"] = _barrel_angle_deg
 	state["customization"] = get_customization_state()
 	return state
+
+
+func get_tank_mode() -> bool:
+	return _tank_mode
+
+
+func get_tank_ammo() -> int:
+	return _tank_ammo
+
+
+func is_tank_reloading() -> bool:
+	return _tank_reloading
+
+
+func get_tank_reload_timer() -> float:
+	return _tank_reload_timer
+
+
+func get_turret_angle_deg() -> float:
+	return _turret_angle_deg
+
+
+func get_barrel_angle_deg() -> float:
+	return _barrel_angle_deg
+
+
+func get_manual_transmission() -> bool:
+	return _manual_transmission
+
+
+func get_handling_preset() -> String:
+	return _handling_preset
+
+
+func is_launch_control_armed() -> bool:
+	return _launch_control_armed
+
+
+func is_launch_control_active() -> bool:
+	return _launch_control_active
+
+
+func toggle_manual_transmission() -> bool:
+	_manual_transmission = not _manual_transmission
+	if _manual_transmission:
+		_current_gear = 1
+		ratio = _gear_ratios[_current_gear]
+		_coupled_rpm = _coupled_rpm_for_gear(_drivetrain_forward_speed, _current_gear)
+		_engine_rpm = clampf(maxf(_coupled_rpm, _idle_rpm), _idle_rpm, _redline_rpm)
+	return _manual_transmission

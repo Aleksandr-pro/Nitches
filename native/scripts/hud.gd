@@ -41,6 +41,7 @@ var _brake_pedal: NativeTouchPedal
 var _nitro_button: NativeRoundActionButton
 var _drift_button: NativeRoundActionButton
 var _ignition_button: NativeIgnitionButton
+var _tank_fire_button: NativeRoundActionButton
 var _steer_left_button: Button
 var _steer_right_button: Button
 var _camera_button: Button
@@ -149,6 +150,8 @@ func apply_control_preferences(control_type: String, wheel_size_multiplier: floa
         _drift_button.visible = not _player_on_foot
     if _ignition_button != null:
         _ignition_button.visible = not _player_on_foot
+    if _tank_fire_button != null:
+        _tank_fire_button.visible = not _player_on_foot and _vehicle != null and _vehicle.get_tank_mode()
     if _joystick != null:
         _joystick.visible = _player_on_foot
     if _jump_button != null:
@@ -324,6 +327,17 @@ func _build_ui() -> void:
     _ignition_button = IgnitionButtonScript.new()
     _root.add_child(_ignition_button)
     _ignition_button.pressed.connect(_on_ignition_pressed)
+
+    _tank_fire_button = RoundActionButtonScript.new()
+    _tank_fire_button.name = "TankFireButton"
+    _tank_fire_button.text = "💥"
+    _tank_fire_button.tooltip_text = "Выстрел"
+    _tank_fire_button.visible = false
+    _tank_fire_button.pressed.connect(func() -> void:
+        if _vehicle != null and _vehicle.get_tank_mode():
+            _vehicle._fire_tank_shell()
+    )
+    _root.add_child(_tank_fire_button)
 
     _reset_button = _make_icon_button("↺", 27)
     _reset_button.name = "ResetCarButton"
@@ -593,7 +607,20 @@ func update_from_vehicle(slow_update: bool = false) -> void:
     var speed := _vehicle.get_absolute_speed_kmh()
     var gear := _vehicle.get_gear_label()
     var nitro_ratio := _vehicle.get_nitro_ratio()
-    _gauge.set_values(speed, gear, _vehicle.get_rpm_ratio(), nitro_ratio)
+    _gauge.set_values(
+        speed,
+        gear,
+        _vehicle.get_rpm_ratio(),
+        nitro_ratio,
+        _vehicle.get_manual_transmission(),
+        _vehicle.get_handling_preset(),
+        _vehicle.is_launch_control_armed(),
+        _vehicle.is_launch_control_active(),
+        _vehicle.get_tank_mode(),
+        _vehicle.get_tank_ammo(),
+        _vehicle.is_tank_reloading(),
+    )
+    _gauge.set_drift_angle(_vehicle.get_drift_angle_degrees() if _vehicle.is_drifting() else 0.0)
     _nitro_button.set_charge_ratio(nitro_ratio)
     if _ignition_button != null:
         _ignition_button.set_engine_state(_vehicle.get_engine_state())
