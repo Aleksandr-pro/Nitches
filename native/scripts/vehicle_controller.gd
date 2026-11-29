@@ -623,21 +623,66 @@ func _load_car_model() -> bool:
 	_apply_model_materials(model)
 	_collect_wheel_visuals(model)
 	# 0.3.34: locate tank turret/barrel/muzzle nodes in the GLB hierarchy.
+	# Tries configured paths first, then common names, then a keyword search.
 	if _tank_mode:
-		var turret_path := String(_car_definition.get("turret_node_path", "Turret"))
-		var barrel_path := String(_car_definition.get("barrel_node_path", "Turret/Barrel"))
-		var muzzle_path := String(_car_definition.get("muzzle_node_path", "Turret/Barrel/Muzzle"))
-		var turret_node := model.get_node_or_null(turret_path)
-		var barrel_node := model.get_node_or_null(barrel_path)
-		var muzzle_node := model.get_node_or_null(muzzle_path)
-		if turret_node != null:
-			_tank_turret_node = turret_node as Node3D
-		if barrel_node != null:
-			_tank_barrel_node = barrel_node as Node3D
-		if muzzle_node != null:
-			_tank_muzzle_node = muzzle_node as Node3D
+		var turret_candidates := [
+			String(_car_definition.get("turret_node_path", "")),
+			"Turret", "turret", "Tower", "tower",
+		]
+		var barrel_candidates := [
+			String(_car_definition.get("barrel_node_path", "")),
+			"Turret/Barrel", "turret/barrel", "Barrel", "barrel",
+			"Cannon", "cannon", "Gun", "gun", "MainGun", "main_gun",
+		]
+		var muzzle_candidates := [
+			String(_car_definition.get("muzzle_node_path", "")),
+			"Turret/Barrel/Muzzle", "turret/barrel/muzzle",
+			"Barrel/Muzzle", "barrel/muzzle", "Muzzle", "muzzle",
+			"Cannon/Muzzle", "cannon/muzzle", "Gun/Muzzle", "gun/muzzle",
+		]
+		_tank_turret_node = _find_tank_node(model, turret_candidates) as Node3D
+		_tank_barrel_node = _find_tank_node(model, barrel_candidates) as Node3D
+		_tank_muzzle_node = _find_tank_node(model, muzzle_candidates) as Node3D
 		if _tank_turret_node == null or _tank_barrel_node == null:
 			push_warning("Tank model missing Turret/Barrel nodes; turret will not animate")
+
+
+func _find_tank_node(root: Node, candidates: Array[String]) -> Node:
+	# 1. Exact path match.
+	for path in candidates:
+		if path.is_empty():
+			continue
+		var node := root.get_node_or_null(path)
+		if node != null:
+			return node
+	# 2. Keyword search: first node whose name contains any candidate keyword.
+	var keywords := []
+	for c in candidates:
+		if c.is_empty():
+			continue
+		var base := c.split("/")[-1]
+		if base.length() > 0:
+			keywords.append(base.to_lower())
+	var found: Array[Node] = []
+	_collect_nodes_by_keyword(root, keywords, found)
+	if found.size() > 0:
+		return found[0]
+	return null
+
+
+func _collect_nodes_by_keyword(node: Node, keywords: Array[String], found: Array[Node]) -> void:
+	if found.size() > 0:
+		return
+	if node is Node3D:
+		var name := node.name.to_lower()
+		for kw in keywords:
+			if kw in name:
+				found.append(node)
+				return
+	for child in node.get_children():
+		_collect_nodes_by_keyword(child, keywords, found)
+		if found.size() > 0:
+			return
 	_model_loaded = true
 	return true
 
