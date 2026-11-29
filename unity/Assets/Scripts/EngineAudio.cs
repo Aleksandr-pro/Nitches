@@ -57,6 +57,21 @@ public class EngineAudio : MonoBehaviour
         StartCoroutine(LoadBank());
     }
 
+    /// <summary>Reload the bank coroutine (called when switching cars).</summary>
+    public void ReloadBank()
+    {
+        StopAllCoroutines();
+        // Reset clip references so the new bank loads fresh.
+        for (int i = 0; i < AnchorRpms.Length; i++) { _onClips[i] = null; _offClips[i] = null; }
+        _startClip = null; _stopClip = null; _idle.clip = null;
+        _loaded = false;
+        foreach (var src in new[] { _onA, _onB, _offA, _offB, _idle })
+        {
+            if (src != null) { src.Stop(); src.clip = null; src.volume = 0f; }
+        }
+        StartCoroutine(LoadBank());
+    }
+
     private string BankUri(string file)
     {
         string basePath = System.IO.Path.Combine(Application.streamingAssetsPath, "Audio", BankName, file)

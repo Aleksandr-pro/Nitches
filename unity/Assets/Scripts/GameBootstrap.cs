@@ -2,15 +2,16 @@ using UnityEngine;
 using UnityEngine.EventSystems;
 
 /// <summary>
-/// Code-first bootstrap for the Unity port prototype: builds light,
-/// camera, test track, the (fallback-then-GLB) car, HUD and engine
-/// audio at runtime, so ANY empty scene becomes the game on Play.
-/// The editor setup menu still creates a proper named scene for
-/// builds; it stays empty and this bootstrap fills it.
+/// Code-first bootstrap for the Unity port prototype: two-stage launch.
+/// 1) CarSelector garage screen lets the player pick a car from CarCatalog.
+/// 2) On choice, the spec (mass, gearing, audio bank, GLB) is applied to
+///    the raycast vehicle and the chosen model loads via glTFast.
+/// ANY empty scene becomes the game on Play. The editor setup menu still
+/// creates a proper named scene for builds; it stays empty and this
+/// bootstrap fills it.
 /// </summary>
 public class GameBootstrap : MonoBehaviour
 {
-    public const string PrototypeCarGlb = "bugatti_chiron_super_sport.glb";
     private const int CarLayer = 9;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -27,6 +28,18 @@ public class GameBootstrap : MonoBehaviour
         if (m.HasProperty("_Glossiness")) m.SetFloat("_Glossiness", gloss);
         return m;
     }
+
+    // --- runtime references ---
+    private DriverInput _input;
+    private VehicleController _vehicle;
+    private Hud _hud;
+    private EngineAudio _engineAudio;
+    private CarModelLoader _loader;
+    private WheelVisuals _visuals;
+    private GameObject _fallback;
+    private GameObject _carGo;
+    private CarSelector _selector;
+    private bool _gameStarted;
 
     private void Awake()
     {
@@ -49,63 +62,64 @@ public class GameBootstrap : MonoBehaviour
 
         // --- input ---
         var inputGo = new GameObject("DriverInput");
-        var input = inputGo.AddComponent<DriverInput>();
+        _input = inputGo.AddComponent<DriverInput>();
 
         // --- world ---
         var trackGo = new GameObject("TestTrack");
         TestTrack.Build(trackGo.transform);
 
-        // --- car root (physics) ---
-        var carGo = new GameObject("PlayerCar");
-        carGo.layer = CarLayer;
-        carGo.transform.position = new Vector3(0f, 0.05f, -30f);
-        var vehicle = carGo.AddComponent<VehicleController>(); // Rigidbody auto-added
-        vehicle.GroundLayer = TestTrack.GroundLayer;
+        // --- car root (physics) --- always present, empty until chosen ---
+        _carGo = new GameObject("PlayerCar");
+        _carGo.layer = CarLayer;
+        _carGo.transform.position = new Vector3(0f, 0.05f, -30f);
+        _vehicle = _carGo.AddComponent<VehicleController>(); // Rigidbody auto-added
+        _vehicle.GroundLayer = TestTrack.GroundLayer;
+        _vehicle.SetIgnition(false); // start with engine off
 
-        var bodyCol = carGo.AddComponent<BoxCollider>();
+        var bodyCol = _carGo.AddComponent<BoxCollider>();
         bodyCol.center = new Vector3(0f, 0.58f, 0f);
         bodyCol.size = new Vector3(1.86f, 0.62f, 4.62f);
-        var cabinCol = carGo.AddComponent<BoxCollider>();
+        var cabinCol = _carGo.AddComponent<BoxCollider>();
         cabinCol.center = new Vector3(0f, 0.95f, -0.25f);
         cabinCol.size = new Vector3(1.58f, 0.5f, 2.1f);
 
         // --- fallback visuals (hidden when the GLB arrives) ---
-        var fallback = new GameObject("FallbackBody");
-        fallback.transform.SetParent(carGo.transform, false);
+        _fallback = new GameObject("FallbackBody");
+        _fallback.transform.SetParent(_carGo.transform, false);
         var bodyMesh = GameObject.CreatePrimitive(PrimitiveType.Cube);
-        bodyMesh.transform.SetParent(fallback.transform, false);
+        bodyMesh.transform.SetParent(_fallback.transform, false);
         bodyMesh.transform.localPosition = new Vector3(0f, 0.55f, 0f);
         bodyMesh.transform.localScale = new Vector3(1.86f, 0.5f, 4.6f);
         bodyMesh.GetComponent<MeshRenderer>().sharedMaterial = Mat(new Color(0.55f, 0.06f, 0.05f), 0.6f);
         Destroy(bodyMesh.GetComponent<BoxCollider>());
         var cabinMesh = GameObject.CreatePrimitive(PrimitiveType.Cube);
-        cabinMesh.transform.SetParent(fallback.transform, false);
+        cabinMesh.transform.SetParent(_fallback.transform, false);
         cabinMesh.transform.localPosition = new Vector3(0f, 0.95f, -0.25f);
         cabinMesh.transform.localScale = new Vector3(1.58f, 0.45f, 2.1f);
         cabinMesh.GetComponent<MeshRenderer>().sharedMaterial = Mat(new Color(0.08f, 0.09f, 0.11f), 0.7f);
         Destroy(cabinMesh.GetComponent<BoxCollider>());
 
         // Fallback wheels wired through the same visuals system.
-        var visuals = carGo.AddComponent<WheelVisuals>();
+        _visuals = _carGo.AddComponent<WheelVisuals>();
         Transform[] pivots = new Transform[4];
         Transform[] spins = new Transform[4];
         var tyreMat = Mat(new Color(0.05f, 0.05f, 0.05f), 0.1f);
         for (int i = 0; i < 4; i++)
         {
             var pivot = new GameObject("FallbackPivot" + i);
-            pivot.transform.SetParent(carGo.transform, false);
+            pivot.transform.SetParent(_carGo.transform, false);
             var spin = new GameObject("FallbackSpin" + i);
             spin.transform.SetParent(pivot.transform, false);
             var wheel = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
             wheel.transform.SetParent(spin.transform, false);
             wheel.transform.localRotation = Quaternion.Euler(0f, 0f, 90f);
-            wheel.transform.localScale = new Vector3(vehicle.WheelRadius * 2f, 0.16f, vehicle.WheelRadius * 2f);
+            wheel.transform.localScale = new Vector3(_vehicle.WheelRadius * 2f, 0.16f, _vehicle.WheelRadius * 2f);
             wheel.GetComponent<MeshRenderer>().sharedMaterial = tyreMat;
             Destroy(wheel.GetComponent<Collider>());
             pivots[i] = pivot.transform;
             spins[i] = spin.transform;
         }
-        visuals.Bind(vehicle, pivots, spins);
+        _visuals.Bind(_vehicle, pivots, spins);
 
         // --- camera ---
         var camGo = new GameObject("MainCamera");
@@ -118,8 +132,8 @@ public class GameBootstrap : MonoBehaviour
         camGo.AddComponent<AudioListener>();
         camGo.transform.position = new Vector3(0f, 2.4f, -38f);
         var chase = camGo.AddComponent<ChaseCamera>();
-        chase.Target = carGo.transform;
-        chase.Vehicle = vehicle;
+        chase.Target = _carGo.transform;
+        chase.Vehicle = _vehicle;
 
         // --- HUD + UI event system ---
         var esGo = new GameObject("EventSystem");
@@ -127,20 +141,71 @@ public class GameBootstrap : MonoBehaviour
         esGo.AddComponent<StandaloneInputModule>();
 
         var hudGo = new GameObject("Hud");
-        var hud = hudGo.AddComponent<Hud>();
-        hud.Build(input, vehicle);
+        _hud = hudGo.AddComponent<Hud>();
+        _hud.Build(_input, _vehicle);
 
-        // --- engine audio (recorded bank) ---
+        // --- engine audio (recorded bank, set per car on choice) ---
         var audioGo = new GameObject("EngineAudio");
-        audioGo.transform.SetParent(carGo.transform, false);
-        var engineAudio = audioGo.AddComponent<EngineAudio>();
-        engineAudio.Vehicle = vehicle;
-        engineAudio.BankName = "bugatti_chiron"; // matches StreamingAssets/Audio/bugatti_chiron
+        audioGo.transform.SetParent(_carGo.transform, false);
+        _engineAudio = audioGo.AddComponent<EngineAudio>();
+        _engineAudio.Vehicle = _vehicle;
+        _engineAudio.BankName = CarCatalog.Default.audioBank;
 
-        // --- real model (async; fallback hides on success) ---
-        hud.SetStatus("UNITY PROTOTYPE 0.1.0 - " + PrototypeCarGlb);
-        var loader = carGo.AddComponent<CarModelLoader>();
-        loader.Load(PrototypeCarGlb, vehicle, visuals, fallback, hud.SetStatus);
-        Debug.Log("[Nitches] Bootstrap complete. Drive with WASD/arrows or touch buttons.");
+        // --- garage selector ---
+        var selGo = new GameObject("CarSelector");
+        _selector = selGo.AddComponent<CarSelector>();
+
+        // --- start: show selector, default to Bugatti ---
+        _selector.Show(OnCarChosen);
+        _hud.SetStatus("UNITY PROTOTYPE 0.1.0 - GARAGE");
+        Debug.Log("[Nitches] Bootstrap complete. Choose a car in the garage, then PLAY.");
+    }
+
+    private void Update()
+    {
+        if (_gameStarted) return;
+        // Re-layout HUD safe area on resize/orientation change
+        if (_hud != null) _hud.KeepLayout();
+    }
+
+    /// <summary>Called when the player taps PLAY in the garage.</summary>
+    private void OnCarChosen(CarCatalog.Spec spec)
+    {
+        // Apply physics spec to the raycast vehicle.
+        _vehicle.MassKg = spec.massKg;
+        _vehicle.GearRatios = spec.gearRatios;
+        _vehicle.ReverseRatio = spec.reverseRatio;
+        _vehicle.FinalDrive = spec.finalDrive;
+        _vehicle.IdleRpm = spec.idleRpm;
+        _vehicle.RedlineRpm = spec.redlineRpm;
+        _vehicle.ShiftUpRpm = spec.shiftUpRpm;
+        _vehicle.ShiftDownRpm = spec.shiftDownRpm;
+        _vehicle.WheelRadius = spec.wheelRadius;
+        _vehicle.Wheelbase = spec.wheelbase;
+        _vehicle.TrackFront = spec.trackFront;
+        _vehicle.TrackRear = spec.trackRear;
+        _vehicle.DragArea = spec.dragArea;
+        _vehicle.LateralGrip = spec.lateralGrip;
+        _vehicle.NitroTorqueMult = spec.nitroTorqueMult;
+        _vehicle.DownforceCoef = spec.downforceCoef;
+        _vehicle.SetIgnition(false); // engine off for new car
+        _vehicle.Gear = 0;
+
+        // Audio bank per car.
+        _engineAudio.BankName = spec.audioBank;
+        _engineAudio.ReloadBank(); // reload coroutine for new bank
+
+        // Load the chosen GLB (fallback stays on failure).
+        _hud.SetStatus("LOADING: " + spec.displayName);
+        _loader = _carGo.AddComponent<CarModelLoader>();
+        _loader.Load(spec.glbFileName, _vehicle, _visuals, _fallback, status =>
+        {
+            _hud.SetStatus(status);
+            if (!string.IsNullOrEmpty(status) && status.Contains("FALLBACK"))
+                _hud.SetStatus(status + " - drive with fallback");
+        });
+
+        _gameStarted = true;
+        Debug.Log($"[Nitches] Car chosen: {spec.id} ({spec.displayName}), bank={spec.audioBank}");
     }
 }

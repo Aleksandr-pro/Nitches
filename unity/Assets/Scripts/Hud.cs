@@ -421,6 +421,12 @@ public class Hud : MonoBehaviour
 
     // ================= layout + update =================
 
+    /// <summary>Re-apply safe-area insets (called by bootstrap on resize).</summary>
+    public void KeepLayout()
+    {
+        Layout();
+    }
+
     private void Layout()
     {
         _safeX = Screen.width * SafeWidthPct;
