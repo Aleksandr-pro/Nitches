@@ -121,6 +121,22 @@ var _audio_prev_axle_disp: Array[float] = [0.0, 0.0]
 var _audio_axle_disp_ready := false
 var _audio_thump_cooldowns: Array[float] = [0.0, 0.0]
 var _scrape_level := 0.0
+
+# 0.3.33 GTA-6-style full-control handling layer.
+# Manual transmission, simulation handling preset, launch control and
+# enhanced weight transfer.  All additive — the existing arcade defaults
+# are unchanged until the player (or settings) opt in.
+var _manual_transmission := false
+var _handling_preset := "arcade"   # "arcade" | "simulation"
+var _launch_control_armed := false
+var _launch_control_target_rpm := 4200.0
+var _launch_control_active := false
+var _gear_shift_cooldown := 0.0
+var _gear_shift_min_cooldown := 0.18
+var _weight_transfer_front_bias := 0.62   # static front/rear static load share
+var _longitudinal_g_force := 0.0
+var _lateral_g_force := 0.0
+
 # 0.2.44 foliage-rustle ambience gate (throttled grid sample).
 var _audio_foliage_density := 0.0
 var _audio_foliage_timer := 0.0
@@ -435,6 +451,10 @@ func _ensure_input_actions() -> void:
 	_ensure_action(&"camera_toggle", [KEY_C])
 	_ensure_action(&"time_toggle", [KEY_T])
 	_ensure_action(&"map_toggle", [KEY_M, KEY_TAB])
+	_ensure_action(&"gear_shift_up", [KEY_U, KEY_PAGEUP])
+	_ensure_action(&"gear_shift_down", [KEY_J, KEY_PAGEDOWN])
+	_ensure_action(&"handling_preset_toggle", [KEY_H])
+	_ensure_action(&"launch_control_arm", [KEY_L])
 
 
 func _ensure_action(action_name: StringName, keys: Array) -> void:
@@ -1667,6 +1687,17 @@ func _physics_process(delta: float) -> void:
 	if Input.is_action_just_pressed(&"reset_car"):
 		reset_requested.emit()
 
+	# 0.3.33 manual transmission + handling preset + launch control.
+	_gear_shift_cooldown = maxf(_gear_shift_cooldown - delta, 0.0)
+	if Input.is_action_just_pressed(&"gear_shift_up") and _manual_transmission and _engine_state == ENGINE_RUNNING:
+		shift_gear_up()
+	if Input.is_action_just_pressed(&"gear_shift_down") and _manual_transmission and _engine_state == ENGINE_RUNNING:
+		shift_gear_down()
+	if Input.is_action_just_pressed(&"handling_preset_toggle"):
+		toggle_handling_preset()
+	if Input.is_action_just_pressed(&"launch_control_arm") and _engine_state == ENGINE_RUNNING and absf(_forward_speed) < 1.5:
+		_launch_control_armed = not _launch_control_armed
+
 	_forward_speed = linear_velocity.dot(-global_transform.basis.z)
 	_lateral_speed = linear_velocity.dot(global_transform.basis.x)
 
@@ -1826,7 +1857,7 @@ func _update_drivetrain(delta: float) -> void:
 	# Decide from output-shaft/road speed instead: step one gear at a
 	# time towards the gear whose coupled RPM is actually viable, then
 	# resynchronise engine RPM to that new gear's coupled RPM.
-	if not _reverse_engaged and _gear_shift_timer <= 0.0:
+	if not _manual_transmission and not _reverse_engaged and _gear_shift_timer <= 0.0:
 		if _desired_automatic_gear > _current_gear and throttle_input > -0.03:
 			_current_gear += 1
 			ratio = _gear_ratios[_current_gear]
@@ -1846,6 +1877,27 @@ func _update_drivetrain(delta: float) -> void:
 			if _vehicle_audio != null and not _audio_suspended:
 				_vehicle_audio.play_shift(true, clampf(absf(throttle_input), 0.25, 1.0))
 
+	# 0.3.33 launch control: arm with L at a standstill, then floor it.
+	# The engine holds the target RPM and the clutch slips just enough
+	# for a clean, repeatable launch every time.
+	var launch_control_torque_cut := 1.0
+	if _launch_control_armed and not _reverse_engaged and absf(_forward_speed) < 1.5:
+		if throttle_input > 0.5:
+			_launch_control_active = true
+			# Hold RPM at the target: if we're under, give full throttle;
+			# if we're at/over, cut torque to hover at target.
+			if _engine_rpm < _launch_control_target_rpm:
+				throttle_magnitude = 1.0
+			else:
+				throttle_magnitude = 0.0
+				launch_control_torque_cut = 0.15
+			# Small controlled slip keeps the car on the edge of traction.
+			_wheelspin_excess_speed = move_toward(_wheelspin_excess_speed, 3.0, 25.0 * delta)
+		else:
+			_launch_control_active = false
+	elif _launch_control_active:
+		_launch_control_active = false
+
 	var throttle_magnitude := 0.0
 	if _reverse_engaged:
 		throttle_magnitude = absf(minf(throttle_input, 0.0))
@@ -1854,6 +1906,7 @@ func _update_drivetrain(delta: float) -> void:
 	var torque := _engine_torque_curve(_engine_rpm) * throttle_magnitude
 	if boost_active and not _reverse_engaged:
 		torque *= 1.34
+	torque *= launch_control_torque_cut
 	_shift_torque_blend = 1.0
 	if _gear_shift_timer > 0.0 and _gear_shift_duration > 0.0:
 		var shift_progress := clampf(1.0 - _gear_shift_timer / _gear_shift_duration, 0.0, 1.0)
@@ -1896,6 +1949,63 @@ func _update_drivetrain(delta: float) -> void:
 	var excess_rate := 18.0 if absf(target_excess) > absf(_wheelspin_excess_speed) else 9.0
 	_wheelspin_excess_speed = move_toward(_wheelspin_excess_speed, target_excess, excess_rate * delta)
 	_rear_slip_ratio = _wheelspin_excess_speed / maxf(absf(_forward_speed), 4.0)
+
+	# Launch control disengages once the car is rolling cleanly.
+	if _launch_control_active and absf(_forward_speed) > 5.0:
+		_launch_control_active = false
+		_launch_control_armed = false
+
+
+func shift_gear_up() -> void:
+	# 0.3.33 manual upshift with a short clutch-ish torque dip.
+	if _current_gear >= _gear_ratios.size() - 1:
+		return
+	if _gear_shift_cooldown > 0.0:
+		return
+	_current_gear += 1
+	ratio = _gear_ratios[_current_gear]
+	_coupled_rpm = _coupled_rpm_for_gear(_drivetrain_forward_speed, _current_gear)
+	_engine_rpm = clampf(maxf(_coupled_rpm, _idle_rpm), _idle_rpm, _redline_rpm)
+	_gear_shift_cooldown = _gear_shift_min_cooldown
+	_gear_shift_timer = 0.22
+	_gear_shift_duration = 0.22
+	if _vehicle_audio != null and not _audio_suspended:
+		_vehicle_audio.play_shift(false, clampf(absf(throttle_input), 0.2, 1.0))
+
+
+func shift_gear_down() -> void:
+	# 0.3.33 manual downshift: rev-match to the lower gear before
+	# re-engaging so the drivetrain doesn't jerk the chassis.
+	if _current_gear <= 1:
+		return
+	if _gear_shift_cooldown > 0.0:
+		return
+	_current_gear -= 1
+	ratio = _gear_ratios[_current_gear]
+	var coupled := _coupled_rpm_for_gear(_drivetrain_forward_speed, _current_gear)
+	# Blip towards the lower gear's coupled RPM (rev-match).
+	_engine_rpm = clampf(maxf(coupled, _idle_rpm), _idle_rpm, _redline_rpm)
+	_gear_shift_cooldown = _gear_shift_min_cooldown
+	_gear_shift_timer = 0.18
+	_gear_shift_duration = 0.18
+	if _vehicle_audio != null and not _audio_suspended:
+		_vehicle_audio.play_shift(true, clampf(absf(throttle_input), 0.25, 1.0))
+
+
+func toggle_handling_preset() -> void:
+	# 0.3.33 arcade <-> simulation handling preset toggle.
+	_handling_preset = "simulation" if _handling_preset == "arcade" else "arcade"
+	# Re-tune suspension and tyre behaviour for the chosen preset.
+	if _handling_preset == "simulation":
+		_weight_transfer_front_bias = 0.55
+		_tyre_grip_multiplier = 0.92
+		_anti_roll_front = 14500.0
+		_anti_roll_rear = 11500.0
+	else:
+		_weight_transfer_front_bias = 0.62
+		_tyre_grip_multiplier = 1.0
+		_anti_roll_front = 9500.0
+		_anti_roll_rear = 8000.0
 
 
 func _apply_suspension_and_tyres(delta: float) -> void:
@@ -2579,5 +2689,35 @@ func get_drive_base_state() -> Dictionary:
 	state["desired_automatic_gear"] = _desired_automatic_gear
 	state["coupled_rpm"] = _coupled_rpm
 	state["shift_speeds_kmh"] = shift_speeds_kmh
+	state["manual_transmission"] = _manual_transmission
+	state["handling_preset"] = _handling_preset
+	state["launch_control_armed"] = _launch_control_armed
+	state["launch_control_active"] = _launch_control_active
 	state["customization"] = get_customization_state()
 	return state
+
+
+func get_manual_transmission() -> bool:
+	return _manual_transmission
+
+
+func get_handling_preset() -> String:
+	return _handling_preset
+
+
+func is_launch_control_armed() -> bool:
+	return _launch_control_armed
+
+
+func is_launch_control_active() -> bool:
+	return _launch_control_active
+
+
+func toggle_manual_transmission() -> bool:
+	_manual_transmission = not _manual_transmission
+	if _manual_transmission:
+		_current_gear = 1
+		ratio = _gear_ratios[_current_gear]
+		_coupled_rpm = _coupled_rpm_for_gear(_drivetrain_forward_speed, _current_gear)
+		_engine_rpm = clampf(maxf(_coupled_rpm, _idle_rpm), _idle_rpm, _redline_rpm)
+	return _manual_transmission

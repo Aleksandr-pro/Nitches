@@ -11,12 +11,17 @@ var _rpm_ratio := 0.08
 var _nitro_ratio := 0.72
 var _gear := "N"
 var _drift_angle_deg := 0.0
+var _manual_transmission := false
+var _handling_preset := "arcade"
+var _launch_control_armed := false
+var _launch_control_active := false
 var _speed_label: Label
 var _unit_label: Label
 var _gear_label: Label
 var _nitro_label: Label
 var _abs_label: Label
 var _drift_label: Label
+var _mode_label: Label
 
 
 func _ready() -> void:
@@ -28,8 +33,10 @@ func _ready() -> void:
     _gear_label = _make_label("N", 30, Color(1.0, 0.68, 0.18))
     _nitro_label = _make_label("N₂O 72%", 11, Color(0.45, 0.86, 1.0))
 	_abs_label = _make_label("ABS", 10, Color(0.55, 0.95, 0.68, 0.9))
-    _drift_label = _make_label("DRIFT 0°", 12, Color(1.0, 0.55, 0.08, 0.0))
+	_drift_label = _make_label("DRIFT 0°", 12, Color(1.0, 0.55, 0.08, 0.0))
     _drift_label.visible = false
+    _mode_label = _make_label("ARC", 11, Color(0.45, 0.86, 1.0))
+    _mode_label.visible = false
     _layout_labels()
 
 
@@ -48,11 +55,15 @@ func _make_label(text: String, font_size: int, color: Color) -> Label:
     return label
 
 
-func set_values(speed_kmh: float, gear: String, rpm_ratio: float, nitro_ratio: float) -> void:
+func set_values(speed_kmh: float, gear: String, rpm_ratio: float, nitro_ratio: float, manual_transmission: bool = false, handling_preset: String = "arcade", launch_control_armed: bool = false, launch_control_active: bool = false) -> void:
     _speed_kmh = maxf(speed_kmh, 0.0)
     _gear = gear
     _rpm_ratio = clampf(rpm_ratio, 0.0, 1.0)
     _nitro_ratio = clampf(nitro_ratio, 0.0, 1.0)
+    _manual_transmission = manual_transmission
+    _handling_preset = handling_preset
+    _launch_control_armed = launch_control_armed
+    _launch_control_active = launch_control_active
     if _speed_label != null:
         _speed_label.text = str(int(round(_speed_kmh)))
     if _gear_label != null:
@@ -62,6 +73,24 @@ func set_values(speed_kmh: float, gear: String, rpm_ratio: float, nitro_ratio: f
     if _nitro_label != null:
         _nitro_label.text = "N₂O %d%%" % int(round(_nitro_ratio * 100.0))
         _nitro_label.add_theme_color_override("font_color", Color(0.45, 0.86, 1.0) if _nitro_ratio > 0.03 else Color(0.62, 0.66, 0.70))
+    if _mode_label != null:
+        var mode_text := "ARC"
+        var mode_color := Color(0.45, 0.86, 1.0)
+        if _handling_preset == "simulation":
+            mode_text = "SIM"
+            mode_color = Color(1.0, 0.78, 0.22)
+        if _manual_transmission:
+            mode_text = mode_text + " M"
+            mode_color = Color(0.86, 0.45, 1.0)
+        if _launch_control_active:
+            mode_text = "LC " + mode_text
+            mode_color = Color(1.0, 0.22, 0.12)
+        elif _launch_control_armed:
+            mode_text = "LC?" + mode_text
+            mode_color = Color(1.0, 0.68, 0.18)
+        _mode_label.text = mode_text
+        _mode_label.add_theme_color_override("font_color", mode_color)
+        _mode_label.visible = _manual_transmission or _handling_preset == "simulation" or _launch_control_armed or _launch_control_active
     queue_redraw()
 
 ## Показать текущий угол дрифта (градусы). Лебедка зажигается только
@@ -134,6 +163,8 @@ func _layout_labels() -> void:
     _abs_label.size = Vector2(size.x * 0.18, size.y * 0.13)
     _drift_label.position = centre + Vector2(size.x * 0.14, size.y * 0.18)
     _drift_label.size = Vector2(size.x * 0.32, size.y * 0.13)
+    _mode_label.position = centre + Vector2(size.x * 0.14, size.y * -0.28)
+    _mode_label.size = Vector2(size.x * 0.32, size.y * 0.12)
 
 
 func _process(_delta: float) -> void:

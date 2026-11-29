@@ -593,7 +593,16 @@ func update_from_vehicle(slow_update: bool = false) -> void:
     var speed := _vehicle.get_absolute_speed_kmh()
     var gear := _vehicle.get_gear_label()
     var nitro_ratio := _vehicle.get_nitro_ratio()
-    _gauge.set_values(speed, gear, _vehicle.get_rpm_ratio(), nitro_ratio)
+    _gauge.set_values(
+        speed,
+        gear,
+        _vehicle.get_rpm_ratio(),
+        nitro_ratio,
+        _vehicle.get_manual_transmission(),
+        _vehicle.get_handling_preset(),
+        _vehicle.is_launch_control_armed(),
+        _vehicle.is_launch_control_active(),
+    )
     _gauge.set_drift_angle(_vehicle.get_drift_angle_degrees() if _vehicle.is_drifting() else 0.0)
     _nitro_button.set_charge_ratio(nitro_ratio)
     if _ignition_button != null:
