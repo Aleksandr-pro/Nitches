@@ -67,6 +67,7 @@ const TIME_MODES: Array[String] = ["day", "sunset", "night"]
 const CAMERA_CHASE := 0
 const CAMERA_HOOD := 1
 const CAMERA_TOP := 2
+const CAMERA_GUNNER := 3   # 0.3.35: tank gunner view (behind the barrel)
 const CAMERA_ORBIT_TOUCH_SENSITIVITY := 0.0052
 const CAMERA_ORBIT_MOUSE_SENSITIVITY := 0.0042
 const CAMERA_ORBIT_PITCH_MIN := -0.38
@@ -2330,7 +2331,11 @@ func _update_camera_orbit_controls(delta: float) -> void:
 
 
 func _cycle_camera() -> void:
-	_camera_mode = (_camera_mode + 1) % 3
+	# 0.3.35: tank gunner view is only available in tank mode.
+	var max_mode := 3
+	if _vehicle != null and _vehicle.get_tank_mode():
+		max_mode = 4
+	_camera_mode = (_camera_mode + 1) % max_mode
 	if _vehicle != null:
 		_vehicle.set_audio_camera_mode(_camera_mode)
 	_reset_camera_orbit()
@@ -2790,6 +2795,58 @@ func _update_camera(delta: float, snap: bool) -> void:
 			top_up = top_up.normalized() if top_up.length_squared() > 0.0001 else Vector3(0.0, 0.0, -1.0)
 			_camera.global_position = top_position
 			_camera.look_at(vehicle_position + Vector3.UP * 1.0, top_up)
+		CAMERA_GUNNER:
+			# 0.3.35: tank gunner view — camera sits behind the barrel,
+			# looking along the aim direction (turret yaw + barrel pitch).
+			if _vehicle.get_tank_mode():
+				var aim_dir := -vehicle_transform.basis.z
+				aim_dir = aim_dir.rotated(Vector3.UP, _vehicle.get_turret_angle_deg())
+				aim_dir = aim_dir.rotated(aim_dir.cross(Vector3.UP).normalized(), _vehicle.get_barrel_angle_deg())
+				var gunner_distance := 6.0
+				var gunner_pos := vehicle_position + Vector3(0.0, 1.6, 0.0) - aim_dir * gunner_distance
+				var gunner_target := vehicle_position + aim_dir * 200.0
+				_camera.global_position = gunner_pos
+				_camera.look_at(gunner_target, Vector3.UP)
+			else:
+				# Fall back to chase if not in tank.
+				var chase_scale := float(_vehicle.get_car_definition().get("camera_distance_scale", 1.0))
+				var base_distance := (6.15 + speed_ratio * 2.15) * chase_scale
+				var base_height := (2.05 + speed_ratio * 0.38) * sqrt(chase_scale)
+				var distance := base_distance * _camera_orbit_distance_scale
+				var base_pitch := atan2(base_height, base_distance)
+				var total_pitch := clampf(base_pitch + _camera_orbit_pitch, -0.04, 1.18)
+				var height := tan(total_pitch) * distance
+				var orbit_forward_factor := clampf(cos(_camera_orbit_yaw), 0.0, 1.0)
+				var drift_offset_target := clampf(-_vehicle.get_lateral_speed_ms() * 0.055, -0.65, 0.65) * orbit_forward_factor
+				if snap or delta <= 0.0:
+					_camera_drift_offset_smooth = drift_offset_target
+				else:
+					_camera_drift_offset_smooth = lerpf(
+						_camera_drift_offset_smooth,
+						drift_offset_target,
+						1.0 - exp(-7.0 * delta)
+					)
+				var follow_basis := Basis(Vector3.UP, _camera_follow_yaw)
+				var orbit_basis := Basis(Vector3.UP, _camera_follow_yaw + _camera_orbit_yaw)
+				var desired_position := vehicle_position + orbit_basis * Vector3(_camera_drift_offset_smooth, height, distance)
+				desired_position = _get_safe_camera_position(desired_position, vehicle_position)
+				if snap or delta <= 0.0:
+					_camera.global_position = desired_position
+				else:
+					var position_rate := 14.0 if _camera_manual_timer < 0.30 else 7.5
+					var weight := 1.0 - exp(-position_rate * delta)
+					_camera.global_position = _camera.global_position.lerp(desired_position, weight)
+				var forward := -follow_basis.z
+				var target := vehicle_position + Vector3.UP * clampf(float(_vehicle.get_car_definition().get("height_m", 1.32)) * 0.82, 0.92, 1.22) + forward * (6.0 + speed_ratio * 6.0) * orbit_forward_factor
+				if snap or delta <= 0.0:
+					_camera_target_smooth = target
+				else:
+					var target_rate := 17.0 if _camera_manual_timer < 0.30 else 12.0
+					_camera_target_smooth = _camera_target_smooth.lerp(target, 1.0 - exp(-target_rate * delta))
+				if _camera.global_position.distance_squared_to(_camera_target_smooth) > 0.001:
+					_camera.look_at(_camera_target_smooth, Vector3.UP)
+					var roll := clampf(_camera_drift_offset_smooth * 0.055, -0.035, 0.035) * orbit_forward_factor
+					_camera.rotate_object_local(Vector3.FORWARD, roll)
 		_:
 			var chase_scale := float(_vehicle.get_car_definition().get("camera_distance_scale", 1.0))
 			var base_distance := (6.15 + speed_ratio * 2.15) * chase_scale
@@ -2835,6 +2892,10 @@ func _update_camera(delta: float, snap: bool) -> void:
 	var shake := 0.0
 	if _vehicle.is_boosting():
 		shake = 0.010 + speed_ratio * 0.012
+	# 0.3.35: tank fire camera shake — felt when the main gun fires.
+	var tank_shake := _vehicle.get_tank_camera_shake()
+	if tank_shake.timer > 0.0:
+		shake = maxf(shake, tank_shake.mag * (1.0 - tank_shake.timer / 0.25))
 	var shake_time := float(Time.get_ticks_msec()) * 0.043
 	_camera.h_offset = sin(shake_time * 1.37) * shake
 	_camera.v_offset = cos(shake_time * 1.71) * shake * 0.7

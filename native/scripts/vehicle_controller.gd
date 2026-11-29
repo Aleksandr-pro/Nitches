@@ -152,6 +152,15 @@ var _tank_barrel_node: Node3D
 var _tank_muzzle_node: Node3D
 var _tank_shell_scene: PackedScene
 
+# 0.3.35 Tank recoil & effects state.
+var _tank_recoil_angle := 0.0        # barrel recoil angle (radians, kicks up on fire)
+var _tank_recoil_settle_rate := 8.0  # rad/s return to aim
+var _tank_hull_kick_timer := 0.0     # seconds of hull kickback remaining
+var _tank_hull_kick_force := 0.0     # current kick force
+var _tank_smoke_timer := 0.0         # exhaust smoke emitter timer
+var _tank_camera_shake_timer := 0.0  # seconds of camera shake remaining
+var _tank_camera_shake_mag := 0.0    # shake magnitude
+
 # 0.2.44 foliage-rustle ambience gate (throttled grid sample).
 var _audio_foliage_density := 0.0
 var _audio_foliage_timer := 0.0
@@ -398,6 +407,12 @@ func _reset_dynamic_state() -> void:
 	_tank_muzzle_node = null
 	_turret_angle_deg = 0.0
 	_barrel_angle_deg = 0.0
+	_tank_recoil_angle = 0.0
+	_tank_hull_kick_timer = 0.0
+	_tank_hull_kick_force = 0.0
+	_tank_smoke_timer = 0.0
+	_tank_camera_shake_timer = 0.0
+	_tank_camera_shake_mag = 0.0
 	_set_engine_state(ENGINE_OFF)
 
 
@@ -2148,11 +2163,54 @@ func _update_tank(delta: float) -> void:
 			_tank_reloading = false
 			_tank_ammo = int(_car_definition.get("ammo_capacity", 40))
 
-	# Apply turret/barrel aim to visual nodes if they exist.
+	# Barrel recoil settle — returns barrel to aim angle after kick.
+	if _tank_recoil_angle > 0.001:
+		_tank_recoil_angle = move_toward(_tank_recoil_angle, 0.0, _tank_recoil_settle_rate * delta)
+	elif _tank_recoil_angle < -0.001:
+		_tank_recoil_angle = move_toward(_tank_recoil_angle, 0.0, _tank_recoil_settle_rate * delta)
+
+	# Hull kickback decays after firing.
+	if _tank_hull_kick_timer > 0.0:
+		_tank_hull_kick_timer = maxf(_tank_hull_kick_timer - delta, 0.0)
+		if _tank_hull_kick_timer <= 0.0:
+			_tank_hull_kick_force = 0.0
+	else:
+		_tank_hull_kick_force = move_toward(_tank_hull_kick_force, 0.0, 15.0 * delta)
+
+	# Camera shake decays.
+	if _tank_camera_shake_timer > 0.0:
+		_tank_camera_shake_timer = maxf(_tank_camera_shake_timer - delta, 0.0)
+		if _tank_camera_shake_timer <= 0.0:
+			_tank_camera_shake_mag = 0.0
+
+	# Apply turret/barrel aim to visual nodes (barrel includes recoil offset).
 	if _tank_turret_node != null and is_instance_valid(_tank_turret_node):
 		_tank_turret_node.rotation = Vector3(0.0, _turret_angle_deg, 0.0)
 	if _tank_barrel_node != null and is_instance_valid(_tank_barrel_node):
-		_tank_barrel_node.rotation = Vector3(_barrel_angle_deg, 0.0, 0.0)
+		_tank_barrel_node.rotation = Vector3(_barrel_angle_deg + _tank_recoil_angle, 0.0, 0.0)
+
+	# Exhaust smoke — puffs from rear when engine is under load.
+	_tank_smoke_timer -= delta
+	if _tank_smoke_timer <= 0.0 and _engine_state == ENGINE_RUNNING and absf(throttle_input) > 0.15:
+		_tank_smoke_timer = 0.25
+		_spawn_tank_exhaust_smoke()
+
+
+func _spawn_tank_exhaust_smoke() -> void:
+	# Procedural dark smoke puff from tank exhaust (rear-right of hull).
+	var smoke := Node3D.new()
+	smoke.global_position = global_position + Basis(Vector3.UP, _turret_angle_deg) * Vector3(1.2, 0.75, 4.2)
+	var mesh := MeshInstance3D.new()
+	mesh.mesh = SphereMesh.new()
+	mesh.mesh.size = Vector3(0.5, 0.5, 0.5)
+	smoke.add_child(mesh)
+	var fade_t := Timer.new()
+	fade_t.one_shot = true
+	fade_t.wait_time = 1.2
+	fade_t.timeout.connect(func() -> void: smoke.queue_free())
+	smoke.add_child(fade_t)
+	fade_t.start()
+	get_tree().get_current_scene().add_child(smoke)
 
 
 func _fire_tank_shell() -> void:
@@ -2161,10 +2219,10 @@ func _fire_tank_shell() -> void:
 	var shell := _tank_shell_scene.instantiate()
 	var muzzle_global := _tank_muzzle_node.global_transform if _tank_muzzle_node != null else global_transform
 	shell.global_transform = muzzle_global
-	# Aim: combine turret yaw and barrel pitch.
+	# Aim: combine turret yaw and barrel pitch (+ recoil).
 	var aim_dir := -global_transform.basis.z
 	aim_dir = aim_dir.rotated(Vector3.UP, _turret_angle_deg)
-	aim_dir = aim_dir.rotated(aim_dir.cross(Vector3.UP).normalized(), _barrel_angle_deg)
+	aim_dir = aim_dir.rotated(aim_dir.cross(Vector3.UP).normalized(), _barrel_angle_deg + _tank_recoil_angle)
 	var shell_rb := shell as RigidBody3D
 	if shell_rb != null:
 		shell_rb.linear_velocity = aim_dir * float(_car_definition.get("shell_speed_ms", 1700.0))
@@ -2172,37 +2230,51 @@ func _fire_tank_shell() -> void:
 	_tank_ammo -= 1
 	_tank_reloading = true
 	_tank_reload_timer = float(_car_definition.get("reload_time_s", 6.0))
-	# 0.3.34: barrel recoil — kick the barrel back on fire, then settle.
-	if _tank_barrel_node != null and is_instance_valid(_tank_barrel_node):
-		var recoil_t := Timer.new()
-		recoil_t.one_shot = true
-		recoil_t.wait_time = 0.12
-		recoil_t.timeout.connect(func() -> void:
-			if is_instance_valid(_tank_barrel_node):
-				_tank_barrel_node.rotation = Vector3(_barrel_angle_deg, 0.0, 0.0)
-		)
-		add_child(recoil_t)
-		recoil_t.start()
-		_tank_barrel_node.rotation = Vector3(_barrel_angle_deg + 0.25, 0.0, 0.0)
-	# Muzzle flash visual.
+	# 0.3.35: barrel recoil — kick barrel up, then settle.
+	_tank_recoil_angle = 0.35
+	# Hull kickback — push tank backward slightly.
+	_tank_hull_kick_timer = 0.15
+	_tank_hull_kick_force = mass * 12.0
+	apply_central_force(global_transform.basis.z * _tank_hull_kick_force)
+	# Camera shake — felt by the player.
+	_tank_camera_shake_timer = 0.25
+	_tank_camera_shake_mag = 0.12
+	# Muzzle flash — bright, short-lived.
 	var flash := Node3D.new()
 	flash.global_position = muzzle_global.origin
 	var flash_mesh := MeshInstance3D.new()
 	flash_mesh.mesh = SphereMesh.new()
-	flash_mesh.mesh.size = Vector3(0.3, 0.3, 0.3)
+	flash_mesh.mesh.size = Vector3(0.45, 0.45, 0.45)
 	flash.add_child(flash_mesh)
 	var flash_t := Timer.new()
 	flash_t.one_shot = true
-	flash_t.wait_time = 0.08
+	flash_t.wait_time = 0.06
 	flash_t.timeout.connect(func() -> void: flash.queue_free())
 	flash.add_child(flash_t)
 	flash_t.start()
 	get_tree().get_current_scene().add_child(flash)
+	# Muzzle smoke — dark puff from barrel.
+	var msmoke := Node3D.new()
+	msmoke.global_position = muzzle_global.origin
+	var mmesh := MeshInstance3D.new()
+	mmesh.mesh = SphereMesh.new()
+	mmesh.mesh.size = Vector3(0.35, 0.35, 0.35)
+	msmoke.add_child(mmesh)
+	var mt := Timer.new()
+	mt.one_shot = true
+	mt.wait_time = 0.5
+	mt.timeout.connect(func() -> void: msmoke.queue_free())
+	msmoke.add_child(mt)
+	mt.start()
+	get_tree().get_current_scene().add_child(msmoke)
+	if _vehicle_audio != null and not _audio_suspended:
+		_vehicle_audio.play_tank_fire()
 
 
-## 0.3.34: differential tread steering for tank mode — left/right tread
+## 0.3.35: differential tread steering for tank mode — left/right tread
 ## speeds differ to yaw the hull, instead of the front-wheel Ackermann
-## steering used by cars.
+## steering used by cars.  Includes track slip: aggressive throttle on one
+## tread while the other is braked spins that tread instead of turning.
 func _apply_tank_treads(delta: float, throttle: float, brake: float) -> void:
 	if not _tank_mode:
 		return
@@ -2220,12 +2292,31 @@ func _apply_tank_treads(delta: float, throttle: float, brake: float) -> void:
 		var brake_mag := clampf(brake, 0.0, 1.0)
 		left_speed = lerpf(left_speed, 0.0, brake_mag)
 		right_speed = lerpf(right_speed, 0.0, brake_mag)
+	# Track slip: if one tread is driven and the other is braked (or
+	# reversed), the driven tread slips instead of the tank pivoting
+	# perfectly — this gives the heavy, sluggish feel of a 62-tonne MBT.
+	var slip_threshold := 0.5
+	var left_slip := 0.0
+	var right_slip := 0.0
+	if left_speed > slip_threshold and right_speed < -slip_threshold:
+		# Counter-steering with throttle — outer tread slips.
+		left_slip = 0.35
+		right_slip = 0.10
+	elif right_speed > slip_threshold and left_speed < -slip_threshold:
+		left_slip = 0.10
+		right_slip = 0.35
+	# Apply slip: reduces effective force on the slipping tread.
+	var left_eff := left_speed * (1.0 - left_slip)
+	var right_eff := right_speed * (1.0 - right_slip)
 	# Convert to a single forward force + yaw torque on the rigid body.
 	var track_width := float(_car_definition.get("rear_track_m", 2.40))
-	var forward_force := (left_speed + right_speed) * 0.5 * mass * 9.81 * 0.9
-	var yaw_torque := (right_speed - left_speed) * 0.5 * mass * 9.81 * track_width * 0.35
+	var forward_force := (left_eff + right_eff) * 0.5 * mass * 9.81 * 0.85
+	var yaw_torque := (right_eff - left_eff) * 0.5 * mass * 9.81 * track_width * 0.30
 	apply_central_force(-global_transform.basis.z * forward_force)
 	apply_torque(Vector3.UP * yaw_torque)
+	# Apply hull kickback from last shot (pushes tank backward).
+	if _tank_hull_kick_timer > 0.0:
+		apply_central_force(global_transform.basis.z * _tank_hull_kick_force * delta * 60.0)
 
 
 func _apply_suspension_and_tyres(delta: float) -> void:
@@ -2808,6 +2899,14 @@ func get_nitro_ratio() -> float:
 
 func is_boosting() -> bool:
 	return boost_active
+
+
+## 0.3.35: returns current tank camera-shake magnitude (0.0 when not shaking).
+func get_tank_camera_shake() -> Dictionary:
+	return {
+		"timer": _tank_camera_shake_timer,
+		"mag": _tank_camera_shake_mag,
+	}
 
 
 func get_drift_angle_degrees() -> float:
