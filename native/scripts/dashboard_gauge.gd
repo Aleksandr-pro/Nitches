@@ -10,11 +10,13 @@ var _speed_kmh := 0.0
 var _rpm_ratio := 0.08
 var _nitro_ratio := 0.72
 var _gear := "N"
+var _drift_angle_deg := 0.0
 var _speed_label: Label
 var _unit_label: Label
 var _gear_label: Label
 var _nitro_label: Label
 var _abs_label: Label
+var _drift_label: Label
 
 
 func _ready() -> void:
@@ -25,7 +27,9 @@ func _ready() -> void:
     _unit_label = _make_label("км/ч", 14, Color(0.72, 0.86, 1.0))
     _gear_label = _make_label("N", 30, Color(1.0, 0.68, 0.18))
     _nitro_label = _make_label("N₂O 72%", 11, Color(0.45, 0.86, 1.0))
-    _abs_label = _make_label("ABS", 10, Color(0.55, 0.95, 0.68, 0.9))
+	_abs_label = _make_label("ABS", 10, Color(0.55, 0.95, 0.68, 0.9))
+    _drift_label = _make_label("DRIFT 0°", 12, Color(1.0, 0.55, 0.08, 0.0))
+    _drift_label.visible = false
     _layout_labels()
 
 
@@ -60,6 +64,24 @@ func set_values(speed_kmh: float, gear: String, rpm_ratio: float, nitro_ratio: f
         _nitro_label.add_theme_color_override("font_color", Color(0.45, 0.86, 1.0) if _nitro_ratio > 0.03 else Color(0.62, 0.66, 0.70))
     queue_redraw()
 
+## Показать текущий угол дрифта (градусы). Лебедка зажигается только
+## при активном занозе, цвет уходит в красный у крутых углов.
+func set_drift_angle(angle_deg: float) -> void:
+    _drift_angle_deg = clampf(angle_deg, 0.0, 90.0)
+    if _drift_label == null:
+        return
+    var active := _drift_angle_deg >= 5.0
+    _drift_label.visible = active
+    if not active:
+        return
+    _drift_label.text = "DRIFT %d°" % int(round(_drift_angle_deg))
+    var strength := clampf(_drift_angle_deg / 45.0, 0.0, 1.0)
+    _drift_label.add_theme_color_override(
+        "font_color",
+        Color(1.0, 0.55 + 0.45 * (1.0 - strength), 0.08, 0.95),
+    )
+    queue_redraw()
+
 
 func get_speed_text() -> String:
     return _speed_label.text if _speed_label != null else ""
@@ -76,6 +98,8 @@ func get_smoke_state() -> Dictionary:
         "gear": _gear,
         "rpm_ratio": _rpm_ratio,
         "nitro_ratio": _nitro_ratio,
+        "drift_angle_deg": _drift_angle_deg,
+        "drift_label_visible": _drift_label != null and _drift_label.visible,
         "rect": get_global_rect(),
     }
 
@@ -106,8 +130,10 @@ func _layout_labels() -> void:
     _unit_label.size = Vector2(size.x * 0.40, size.y * 0.14)
     _nitro_label.position = centre + Vector2(-size.x * 0.28, size.y * 0.20)
     _nitro_label.size = Vector2(size.x * 0.56, size.y * 0.13)
-    _abs_label.position = centre + Vector2(-size.x * 0.36, size.y * 0.20)
+	_abs_label.position = centre + Vector2(-size.x * 0.36, size.y * 0.20)
     _abs_label.size = Vector2(size.x * 0.18, size.y * 0.13)
+    _drift_label.position = centre + Vector2(size.x * 0.14, size.y * 0.18)
+    _drift_label.size = Vector2(size.x * 0.32, size.y * 0.13)
 
 
 func _process(_delta: float) -> void:

@@ -30,6 +30,8 @@ var _phase := 0.0
 var _move_weight := 0.0
 var _speed_blend := 0.0
 var _idle_timer := 0.0
+var _head_turn_yaw := 0.0
+var _head_idle_scale := 1.0
 
 
 func _find_limb(limb_name: String) -> Node3D:
@@ -159,8 +161,19 @@ func set_locomotion(speed_mps: float, grounded: bool, delta: float) -> void:
 		_torso.rotation.x = torso_pitch
 		_torso.rotation.y = torso_yaw
 	if _head != null:
+		# Голова немного оглядывается по сторонам в покое и поворачивается
+		# в сторону движения при ходьбе/беге —avatar кажется живым.
+		var idle_look := sin(_idle_timer * 1.3) * 0.18 * (1.0 - _move_weight)
+		var walk_turn := 0.12 * sin(_phase + TAU * 0.25) * _move_weight
+		_head_turn_yaw = lerpf(_head_turn_yaw, idle_look + walk_turn, clampf(delta * 3.0, 0.0, 1.0))
 		_head.rotation.x = -torso_pitch * 0.72
-		_head.rotation.y = -torso_yaw * 0.5
+		_head.rotation.y = -torso_yaw * 0.5 + _head_turn_yaw
+		# Дыхательное пульсирование масштаба головы в покое.
+		if _move_weight < 0.1:
+			_head_idle_scale = 1.0 + sin(_idle_timer * 2.2) * 0.025
+		else:
+			_head_idle_scale = lerpf(_head_idle_scale, 1.0, clampf(delta * 5.0, 0.0, 1.0))
+		_head.scale = Vector3.ONE * _head_idle_scale
 	# Two soft bounces per stride cycle; the model root bobs so
 	# the feet never sink below the authored ground plane.
 	_model.position.y = absf(sin(_phase)) * lerpf(0.035, 0.055, _speed_blend) * _move_weight
