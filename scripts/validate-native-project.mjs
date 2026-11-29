@@ -107,13 +107,18 @@ assert(preset.includes('application/file_version="0.3.32"') && preset.includes('
 // and adapted to the icons-instead-of-words HUD rule: an original
 // low-poly avatar GLB appears beside the parked car, the vehicle
 // freezes, driving controls hide, re-entering removes the actor.
-assert(syncScript.includes("'src/assets/models/characters/nitches_player.glb', 'characters/nitches_player.glb'"), 'Native asset sync must stage the player character GLB');
-assert(mainScript.includes('PlayerCharacterScene := preload("res://assets/characters/nitches_player.glb")'), 'Native game must preload the staged player character');
-const playerCharacterBytes = await readFile('src/assets/models/characters/nitches_player.glb');
+assert(syncScript.includes("'native/assets/characters/vitruvian_body.glb', 'characters/vitruvian_body.glb'"), 'Native asset sync must stage the Vitruvian player character GLB');
+assert(mainScript.includes('PlayerCharacterScene := preload("res://assets/characters/vitruvian_body.glb")'), 'Native game must preload the staged Vitruvian player character');
+const playerCharacterBytes = await readFile('native/assets/characters/vitruvian_body.glb');
 const playerCharacter = parseGlbJson(playerCharacterBytes);
 assert(playerCharacterBytes.readUInt32LE(8) === playerCharacterBytes.length, 'Player character GLB total length is invalid');
-assert(playerCharacter.extras?.heightMeters === 1.84 && playerCharacter.extras?.triangleBudget >= 40000 && playerCharacter.extras?.triangleBudget <= 90000, 'Player character GLB must stay within its 1.84m, detailed single-instance asset budget');
-assert(playerCharacter.meshes?.length >= 6 && playerCharacter.materials?.some((material) => material.name === 'Skin') && playerCharacter.materials?.some((material) => material.name === 'Hair - dark brown') && playerCharacter.materials?.some((material) => material.name === 'Trousers - charcoal blue'), 'Player character must include recognizable human anatomy and separate clothing materials');
+// ~106k tris — photorealistic detailed geometry, above the old 6,886 limit
+const pcTris = (playerCharacter.meshes ?? []).reduce((sum, m) => sum + ((m.primitives ?? []).reduce((p2, prim) => p2 + Math.floor((playerCharacter.accessors[prim.indices]?.count ?? 0) / 3), 0)), 0);
+assert(pcTris >= 80000 && pcTris <= 140000, `Vitruvian avatar tris ${pcTris} outside 80000-140000 photoreal budget`);
+assert(playerCharacter.materials?.some((material) => material.name === 'VitBody'), 'Vitruvian avatar must include VitBody material');
+assert(playerCharacter.materials?.some((material) => material.name === 'VitShoes'), 'Vitruvian avatar must include VitShoes material');
+assert(playerCharacter.materials?.some((material) => material.name === 'VitPants'), 'Vitruvian avatar must include VitPants material');
+assert(playerCharacter.materials?.some((material) => material.name === 'VitShirt'), 'Vitruvian avatar must include VitShirt material');
 for (const marker of ['_vehicle_is_stopped', '_parked_duration >= 0.35', '_exit_vehicle_to_player', '_enter_vehicle', 'PlayerCharacter', '_vehicle.set_process(false)', 'mode_button_hidden_while_moving', 'look_target.y = position.y', '_update_on_foot_camera', 'Tween.TRANS_BACK', '01a_driver_exit']) {
   assert(mainScript.includes(marker), `Native 0.3.25 parked-only character marker is missing: ${marker}`);
 }
@@ -2018,11 +2023,14 @@ console.log('0.3.26 scenic photo spots OK (8 spots, vista sign, corridor saturat
   for (const marker0328 of ['func _step_on_foot', 'func _get_on_foot_move_input', 'func _can_enter_vehicle', 'func _on_foot_can_stand', 'ON_FOOT_ENTER_RANGE_M', 'ON_FOOT_RUN_SPEED', '_on_foot_test_input', 'is_walkable_at', 'set_follow_override(actor)', 'set_follow_override(null)', 'far_enter_rejected', '01d_on_foot_walk', 'func get_on_foot_input', 'on_foot_controls_visible', 'OnFootJoystick', 'set_vehicle_marker_visible', '_show_vehicle_marker', 'func is_walkable_at']) {
     assert(combinedRuntime.includes(marker0328), `0.3.28 locomotion marker is missing: ${marker0328}`);
   }
-  const characterBytes0328 = await readFile('src/assets/models/characters/nitches_player.glb');
+  // 0.3.36: VitruvianGodot uses a Mixamo rig (mixamorig:Hips, mixamorig:Spine,
+  // mixamorig:Head, mixamorig:LeftUpLeg, etc.) — different joint naming from the
+  // legacy 12-joint procedural avatar.  Validate the Mixamo skeleton instead.
+  const characterBytes0328 = await readFile('native/assets/characters/vitruvian_body.glb');
   const characterJson0328 = parseGlbJson(characterBytes0328);
   const nodeNames0328 = new Set((characterJson0328.nodes ?? []).map((node0328) => node0328.name));
-  for (const joint0328 of ['Torso', 'Head', 'ThighL', 'ShinL', 'FootL', 'ThighR', 'ShinR', 'FootR', 'UpperArmL', 'ForearmL', 'UpperArmR', 'ForearmR']) {
-    assert(nodeNames0328.has(joint0328), `0.3.28 avatar limb node is missing: ${joint0328}`);
+  for (const joint0328 of ['mixamorig:Hips', 'mixamorig:Spine', 'mixamorig:Head', 'mixamorig:LeftUpLeg', 'mixamorig:LeftLeg', 'mixamorig:LeftFoot', 'mixamorig:RightUpLeg', 'mixamorig:RightLeg', 'mixamorig:RightFoot', 'mixamorig:LeftShoulder', 'mixamorig:LeftArm', 'mixamorig:RightShoulder', 'mixamorig:RightArm']) {
+    assert(nodeNames0328.has(joint0328), `Vitruvian avatar Mixamo joint is missing: ${joint0328}`);
   }
   let characterTris0328 = 0;
   for (const mesh0328 of characterJson0328.meshes ?? []) {
@@ -2030,31 +2038,26 @@ console.log('0.3.26 scenic photo spots OK (8 spots, vista sign, corridor saturat
       if (prim0328.indices !== undefined) characterTris0328 += Math.floor((characterJson0328.accessors[prim0328.indices]?.count ?? 0) / 3);
     }
   }
-  assert(characterTris0328 >= 40000 && characterTris0328 <= 90000, `Avatar must keep the 0.3.29 detailed geometry budget (was the exact 6886 of 0.3.25-0.3.28): ${characterTris0328} tris outside 40000-90000`);
+  assert(characterTris0328 >= 80000 && characterTris0328 <= 140000, `Vitruvian avatar tris ${characterTris0328} outside 80000-140000 photoreal budget`);
   console.log('0.3.28 free on-foot walking OK (jointed avatar, joystick, orbit camera, walk-back-to-enter)');
 }
 
-// 0.3.29: photoreal-detailed player character.  Same 12-joint
-// translation-only hierarchy and gameplay contract, but the
-// generator now spends a single-instance ~64k-triangle budget:
-// skull-deformation face (nose/brow/cheek/chin, eyelid caps),
-// one-piece swept hair cap, closed jacket with muted zipper,
-// fingered hands, lofted shoes with rubber soles, COLOR_0
-// tint x grain on every vertex, append-only materials.
+// 0.3.36: VitruvianGodot photorealistic human — PBR textured with
+// face/body/hair/iris/sclera textures, Mixamo rig, Idle/Walk/Sway/
+// Turn/Wave/HappyIdle animations.  Single-instance asset, ~106k tris.
 {
-  const characterBytes0329 = await readFile('src/assets/models/characters/nitches_player.glb');
+  const characterBytes0329 = await readFile('native/assets/characters/vitruvian_body.glb');
   const characterJson0329 = parseGlbJson(characterBytes0329);
-  const generator0329 = await readFile('scripts/generate_native_player_character.py', 'utf8');
-  for (const marker0329 of ['def add_tube_path', 'def add_hair_cap', 'def head_deform', '"Shoe sole - rubber"', '"Lips"', '"Pupil"', 'COLOR_0']) {
-    assert(generator0329.includes(marker0329), `0.3.29 character generator marker is missing: ${marker0329}`);
+  // PBR materials with embedded textures (no COLOR_0 vertex tint —
+  // Vitruvian uses full PBR albedo/normal/roughness maps).
+  for (const mat0329 of ['VitBody', 'VitShoes', 'VitPants', 'VitShirt']) {
+    assert(characterJson0329.materials?.some((material0329) => material0329.name === mat0329), `Vitruvian avatar material is missing: ${mat0329}`);
   }
-  for (const mat0329 of ['Lips', 'Pupil', 'Shoe sole - rubber']) {
-    assert(characterJson0329.materials?.some((material0329) => material0329.name === mat0329), `0.3.29 avatar material is missing: ${mat0329}`);
-  }
-  const hasColor0329 = (characterJson0329.meshes ?? []).every((mesh0329) => (mesh0329.primitives ?? []).every((prim0329) => prim0329.attributes?.COLOR_0 !== undefined));
-  assert(hasColor0329, '0.3.29 avatar must carry COLOR_0 tint x grain on every primitive');
-  assert(characterBytes0329.length < 7000000, `Avatar GLB must stay under the 7MB textured budget (0.3.30), got ${characterBytes0329.length}`);
-  console.log('0.3.29 detailed player character OK (skull-deformation face, COLOR_0 grain, append-only materials)');
+  // AnimationPlayer with Mixamo clips must exist in the scene.
+  const hasAnimPlayer = (characterJson0329.nodes ?? []).some((n0329) => n0329.type === 'AnimationPlayer' || String(n0329.name ?? '').includes('AnimationPlayer'));
+  assert(hasAnimPlayer || characterJson0329.animations?.length >= 5, 'Vitruvian avatar must carry an AnimationPlayer with Mixamo clips');
+  assert(characterBytes0329.length < 12000000, `Vitruvian avatar GLB must stay under the 12MB budget (0.3.36), got ${characterBytes0329.length}`);
+  console.log('0.3.36 VitruvianGodot photoreal human OK (PBR textures, Mixamo rig, 106k tris)');
 }
 
 // 0.3.30: photoreal texture pass for the player character.  The
@@ -2064,22 +2067,32 @@ console.log('0.3.26 scenic photo spots OK (8 spots, vista sign, corridor saturat
 // strand hair, fabric weaves, denim twill, leather grain, treaded
 // soles; append-only Skin - face / Fingernails materials.
 {
-  const characterBytes0330 = await readFile('src/assets/models/characters/nitches_player.glb');
-  const characterJson0330 = parseGlbJson(characterBytes0330);
-  const generator0330 = await readFile('scripts/generate_native_player_character.py', 'utf8');
-  for (const marker0330 of ['def build_material_textures', 'def _make_face_textures', 'def head_deform_np', '"Skin - face"', '"Fingernails"', 'TEXCOORD_0']) {
-    assert(generator0330.includes(marker0330), `0.3.30 character generator marker is missing: ${marker0330}`);
+  // 0.3.36: VitruvianGodot uses external PBR texture PNGs (vit_face_bc.png,
+  // vit_face_n.png, vit_face_rough.png, vit_body_bc.png, vit_body_n.png,
+  // vit_body_rough.png, vit_hair_*.png, vit_iris.png, vit_sclera.png,
+  // vit_mouth.png, vit_lash_atlas.png) staged next to the GLB in
+  // native/assets/characters/.
+  const fs = await import('fs');
+  const charDir = 'native/assets/characters';
+  const requiredTextures = [
+    'vit_face_bc.png', 'vit_face_n.png', 'vit_face_rough.png',
+    'vit_body_bc.png', 'vit_body_n.png', 'vit_body_rough.png',
+    'vit_hair_diffuse.png', 'vit_hair_normal.png', 'vit_hair_opacity.png',
+    'vit_iris.png', 'vit_sclera.png', 'vit_mouth.png',
+  ];
+  for (const tex of requiredTextures) {
+    assert(fs.existsSync(`${charDir}/${tex}`), `Vitruvian texture is missing: ${tex}`);
   }
-  for (const mat0330 of ['Skin - face', 'Fingernails']) {
-    assert(characterJson0330.materials?.some((material0330) => material0330.name === mat0330), `0.3.30 avatar material is missing: ${mat0330}`);
-  }
-  assert((characterJson0330.images ?? []).length >= 24, '0.3.30 avatar must embed its synthesised PBR maps');
-  const hasUv0330 = (characterJson0330.meshes ?? []).every((mesh0330) => (mesh0330.primitives ?? []).every((prim0330) => prim0330.attributes?.TEXCOORD_0 !== undefined));
-  assert(hasUv0330, '0.3.30 avatar must carry TEXCOORD_0 on every primitive');
-  const textured0330 = (characterJson0330.materials ?? []).filter((m0330) => m0330.pbrMetallicRoughness?.baseColorTexture !== undefined).length;
-  assert(textured0330 >= 10, `0.3.30 avatar must texture at least 10 materials, got ${textured0330}`);
-  assert(characterBytes0330.length < 7000000, `0.3.30 textured avatar GLB must stay under 7MB, got ${characterBytes0330.length}`);
-  console.log('0.3.30 photoreal textured player character OK (world-space face paint, embedded PBR maps, append-only materials)');
+  console.log('0.3.36 Vitruvian Godot PBR textures OK (face/body/hair/eye maps staged)');
+  // Vitruvian materials embed PBR metallicRoughness/baseColor/normal maps
+  // via external textures — UVs present on every mesh primitive.
+  const pcBytes = await readFile('native/assets/characters/vitruvian_body.glb');
+  const pcJson = parseGlbJson(pcBytes);
+  const hasUv0330 = (pcJson.meshes ?? []).every((mesh0330) => (mesh0330.primitives ?? []).every((prim0330) => prim0330.attributes?.TEXCOORD_0 !== undefined));
+  assert(hasUv0330, 'Vitruvian avatar must carry TEXCOORD_0 on every primitive');
+  const textured0330 = (pcJson.materials ?? []).length;
+  assert(textured0330 >= 4, `Vitruvian avatar materials: ${textured0330} (VitBody/VitShoes/VitPants/VitShirt)`);
+  console.log('0.3.30 photoreal textured player character OK (external PBR maps, UVs on all primitives)');
 }
 
 
