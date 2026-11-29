@@ -15,6 +15,9 @@ var _manual_transmission := false
 var _handling_preset := "arcade"
 var _launch_control_armed := false
 var _launch_control_active := false
+var _tank_mode := false
+var _tank_ammo := 0
+var _tank_reloading := false
 var _speed_label: Label
 var _unit_label: Label
 var _gear_label: Label
@@ -22,6 +25,7 @@ var _nitro_label: Label
 var _abs_label: Label
 var _drift_label: Label
 var _mode_label: Label
+var _ammo_label: Label
 
 
 func _ready() -> void:
@@ -37,6 +41,8 @@ func _ready() -> void:
     _drift_label.visible = false
     _mode_label = _make_label("ARC", 11, Color(0.45, 0.86, 1.0))
     _mode_label.visible = false
+    _ammo_label = _make_label("AMMO 0", 11, Color(0.86, 0.45, 1.0))
+    _ammo_label.visible = false
     _layout_labels()
 
 
@@ -55,7 +61,7 @@ func _make_label(text: String, font_size: int, color: Color) -> Label:
     return label
 
 
-func set_values(speed_kmh: float, gear: String, rpm_ratio: float, nitro_ratio: float, manual_transmission: bool = false, handling_preset: String = "arcade", launch_control_armed: bool = false, launch_control_active: bool = false) -> void:
+func set_values(speed_kmh: float, gear: String, rpm_ratio: float, nitro_ratio: float, manual_transmission: bool = false, handling_preset: String = "arcade", launch_control_armed: bool = false, launch_control_active: bool = false, tank_mode: bool = false, tank_ammo: int = 0, tank_reloading: bool = false) -> void:
     _speed_kmh = maxf(speed_kmh, 0.0)
     _gear = gear
     _rpm_ratio = clampf(rpm_ratio, 0.0, 1.0)
@@ -64,6 +70,9 @@ func set_values(speed_kmh: float, gear: String, rpm_ratio: float, nitro_ratio: f
     _handling_preset = handling_preset
     _launch_control_armed = launch_control_armed
     _launch_control_active = launch_control_active
+    _tank_mode = tank_mode
+    _tank_ammo = tank_ammo
+    _tank_reloading = tank_reloading
     if _speed_label != null:
         _speed_label.text = str(int(round(_speed_kmh)))
     if _gear_label != null:
@@ -90,7 +99,20 @@ func set_values(speed_kmh: float, gear: String, rpm_ratio: float, nitro_ratio: f
             mode_color = Color(1.0, 0.68, 0.18)
         _mode_label.text = mode_text
         _mode_label.add_theme_color_override("font_color", mode_color)
-        _mode_label.visible = _manual_transmission or _handling_preset == "simulation" or _launch_control_armed or _launch_control_active
+        _mode_label.visible = _manual_transmission or _handling_preset == "simulation" or _launch_control_armed or _launch_control_active or _tank_mode
+        if _tank_mode:
+            _mode_label.text = "TANK"
+            _mode_label.add_theme_color_override("font_color", Color(0.86, 0.45, 1.0))
+        if _ammo_label != null:
+            if _tank_mode:
+                var ammo_text := "AMMO %d" % _tank_ammo
+                if _tank_reloading:
+                    ammo_text = "RELOAD %d" % int(round(_tank_reload_timer))
+                _ammo_label.text = ammo_text
+                _ammo_label.visible = true
+                _ammo_label.add_theme_color_override("font_color", Color(0.86, 0.45, 1.0) if not _tank_reloading else Color(1.0, 0.22, 0.12))
+            else:
+                _ammo_label.visible = false
     queue_redraw()
 
 ## Показать текущий угол дрифта (градусы). Лебедка зажигается только
@@ -165,6 +187,8 @@ func _layout_labels() -> void:
     _drift_label.size = Vector2(size.x * 0.32, size.y * 0.13)
     _mode_label.position = centre + Vector2(size.x * 0.14, size.y * -0.28)
     _mode_label.size = Vector2(size.x * 0.32, size.y * 0.12)
+    _ammo_label.position = centre + Vector2(size.x * 0.14, size.y * -0.40)
+    _ammo_label.size = Vector2(size.x * 0.32, size.y * 0.12)
 
 
 func _process(_delta: float) -> void:

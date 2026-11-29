@@ -32,6 +32,7 @@ static func car_ids() -> Array[String]:
 		"chevrolet_camaro_ss",
 		"mercedes_560_sel",
 		"bugatti_chiron_super_sport",
+		"tank_m1_abrams",
 	]
 
 
@@ -147,6 +148,7 @@ static func _build_cars() -> Dictionary:
 		"chevrolet_camaro_ss": _camaro_ss(),
 		"mercedes_560_sel": _mercedes_560_sel(),
 		"bugatti_chiron_super_sport": _bugatti_chiron(),
+	"tank_m1_abrams": _tank(),
 	}
 
 
@@ -617,4 +619,97 @@ static func _bugatti_chiron() -> Dictionary:
 		"garage_camera_scale": 0.98,
 		"camera_distance_scale": 1.00,
 		"silhouette": "supercar",
+	})
+
+
+## 0.3.34: МБТ (основной боевой танк). Физоника гусениц — каждая гусеница
+## ведётся отдельно, разница их скоростей поворачивает машину.  Башня и
+## пушка поворачиваются независимо от корпуса, есть дистанционный выстрел
+## снарядом.  Модель заготовки подключается из Google Drive пользователя;
+## пока путь ведёт к пустомуGLB-стабу, который заменится на поставленный
+## актив.
+static func _tank() -> Dictionary:
+	return _with_common({
+		"id": "tank_m1_abrams",
+		"name": "Абрахмс М1",
+		"price_cr": 250000,
+		"owned_by_default": false,
+		"short_name": "M1A2",
+		"year": 1986,
+		"year_label": "'86",
+		"category": "ТЯЖЁЛЫЙ ТАНК • ГУСЕНИЦЫ",
+		"engine": "Газовая турбина AGT1500, 1500 л.с.",
+		"power_hp": 1500,
+		"power_note": "приблизительно",
+		"torque_nm": 4300,
+		"torque_rpm": 2400,
+		"accel_0_100_s": 8.5,
+		"top_speed_kmh": 67,
+		"gearbox": "Автоматическая гидромеханическая",
+		"drive": "полный",
+		"drivetrain": "awd",
+		# Тяжёлый, низкий, широкий — устойчивая платформа.
+		"model_path": "res://assets/vehicles/tank_m1_abrams_stub.glb",
+		"mass_kg": 62000.0,
+		"center_of_mass": Vector3(0.0, 0.95, 0.10),
+		"angular_damp": 0.85,
+		"length_m": 9.75,
+		"width_m": 3.66,
+		"height_m": 2.44,
+		"wheelbase_m": 4.70,
+		"front_track_m": 2.40,
+		"rear_track_m": 2.40,
+		"wheel_radius_m": 0.58,
+		"wheel_ray_y": 1.05,
+		"body_collision_size": Vector3(3.60, 1.40, 9.60),
+		"body_collision_position": Vector3(0.0, 0.95, 0.0),
+		"cabin_collision_size": Vector3(2.80, 1.10, 3.20),
+		"cabin_collision_position": Vector3(0.0, 1.95, 0.60),
+		"spring_stiffness": 95000.0,
+		"spring_damping_compression": 12000.0,
+		"spring_damping_rebound": 7500.0,
+		"anti_roll_front": 45000.0,
+		"anti_roll_rear": 45000.0,
+		"spring_force_limit": 500000.0,
+		"gear_ratios": [2.10, 1.45, 1.00, 0.72],
+		"reverse_ratio": 2.35,
+		"final_drive": 3.80,
+		"idle_rpm": 900.0,
+		"redline_rpm": 3000.0,
+		"shift_up_rpm": 2700.0,
+		"shift_down_rpm": 1200.0,
+		"torque_curve": [
+			Vector2(900.0, 0.70), Vector2(1500.0, 0.90), Vector2(2400.0, 1.00),
+			Vector2(2700.0, 0.98), Vector2(3000.0, 0.85),
+		],
+		"drag_area": 1.90,
+		"downforce_area": 0.15,
+		"tyre_grip_multiplier": 0.85,
+		"brake_force": 95000.0,
+		"performance_index": 420,
+		"tuning_pi_add": [0, 45, 110],
+		"ratings": {"speed": 3.5, "accel": 6.2, "handling": 4.8, "drift": 2.1},
+		# --- Tank-specific extensions ---
+		"vehicle_mode": "tank",
+		"turret_traverse_deg_s": 45.0,
+		"barrel_elevate_deg_s": 20.0,
+		"barrel_min_elevation_deg": -8.0,
+		"barrel_max_elevation_deg": 18.0,
+		"ammo_capacity": 40,
+		"reload_time_s": 6.0,
+		"shell_speed_ms": 1700.0,
+		"turret_offset": Vector3(0.0, 0.60, 0.30),
+		"muzzle_position": Vector3(0.0, 0.95, -4.60),
+		"audio_bank_id": "tank_main_gun",
+		"headlight_position": Vector3(1.10, 1.10, -4.90),
+		"plate_front_position": Vector3(0.0, 0.85, -5.05),
+		"plate_rear_position": Vector3(0.0, 0.85, 5.05),
+		"exhaust_position": Vector3(1.40, 0.75, 5.40),
+		"smoke_x": 1.50,
+		"smoke_z": 2.80,
+		"contact_shadow_size": Vector2(4.20, 10.20),
+		"hood_camera_position": Vector3(0.0, 2.20, -1.20),
+		"garage_camera_scale": 0.62,
+		"camera_distance_scale": 1.45,
+		"silhouette": "tank",
 	})
