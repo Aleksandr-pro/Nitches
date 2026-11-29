@@ -572,6 +572,18 @@ func play_thump(strength: float) -> void:
 	_thump_player.play()
 
 
+func play_tank_fire() -> void:
+	# 0.3.34: tank cannon fire.  Uses the impact player as a placeholder
+	# until a recorded tank-gun sample is supplied from Google Drive;
+	# no synthesized tone is used.
+	if _impact_player == null or _suspended:
+		return
+	_impact_player.stream_paused = false
+	_impact_player.pitch_scale = 0.85 + randf_range(-0.05, 0.05)
+	_impact_player.volume_db = -2.0 + _listener_events_db
+	_impact_player.stop()
+	_impact_player.play()
+
 func cancel_event() -> void:
 	if _event_player != null:
 		_event_player.stop()

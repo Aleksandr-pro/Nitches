@@ -649,7 +649,13 @@ static func _tank() -> Dictionary:
 		"drive": "полный",
 		"drivetrain": "awd",
 		# Тяжёлый, низкий, широкий — устойчивая платформа.
-		"model_path": "res://assets/vehicles/tank_m1_abrams_stub.glb",
+		"model_path": "res://assets/vehicles/tank_m1_abrams.glb",
+		# Имена узлов в GLB для башни, ствола и дула (ищутся при загрузке).
+		"turret_node_path": "Turret",
+		"barrel_node_path": "Turret/Barrel",
+		"muzzle_node_path": "Turret/Barrel/Muzzle",
+		# Сцена снаряда tank shell.
+		"shell_scene_path": "res://scenes/tank_shell.tscn",
 		"mass_kg": 62000.0,
 		"center_of_mass": Vector3(0.0, 0.95, 0.10),
 		"angular_damp": 0.85,

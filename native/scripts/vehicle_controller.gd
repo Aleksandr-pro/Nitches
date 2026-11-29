@@ -393,6 +393,11 @@ func _reset_dynamic_state() -> void:
 	_audio_axle_disp_ready = false
 	_audio_thump_cooldowns = [0.0, 0.0]
 	_scrape_level = 0.0
+	_tank_turret_node = null
+	_tank_barrel_node = null
+	_tank_muzzle_node = null
+	_turret_angle_deg = 0.0
+	_barrel_angle_deg = 0.0
 	_set_engine_state(ENGINE_OFF)
 
 
@@ -454,6 +459,11 @@ func _ready() -> void:
 	_configure_body_properties()
 	_ensure_input_actions()
 	_build_vehicle_children()
+	# 0.3.34: tank shell scene for main gun.
+	if _tank_mode:
+		_tank_shell_scene = load("res://scenes/tank_shell.tscn") as PackedScene
+		if _tank_shell_scene == null:
+			push_warning("Tank shell scene not found; cannon will be visual-only")
 
 
 func set_world(world: NativeWorldBuilder) -> void:
@@ -612,6 +622,22 @@ func _load_car_model() -> bool:
 	_textured_material_overrides = 0
 	_apply_model_materials(model)
 	_collect_wheel_visuals(model)
+	# 0.3.34: locate tank turret/barrel/muzzle nodes in the GLB hierarchy.
+	if _tank_mode:
+		var turret_path := String(_car_definition.get("turret_node_path", "Turret"))
+		var barrel_path := String(_car_definition.get("barrel_node_path", "Turret/Barrel"))
+		var muzzle_path := String(_car_definition.get("muzzle_node_path", "Turret/Barrel/Muzzle"))
+		var turret_node := model.get_node_or_null(turret_path)
+		var barrel_node := model.get_node_or_null(barrel_path)
+		var muzzle_node := model.get_node_or_null(muzzle_path)
+		if turret_node != null:
+			_tank_turret_node = turret_node as Node3D
+		if barrel_node != null:
+			_tank_barrel_node = barrel_node as Node3D
+		if muzzle_node != null:
+			_tank_muzzle_node = muzzle_node as Node3D
+		if _tank_turret_node == null or _tank_barrel_node == null:
+			push_warning("Tank model missing Turret/Barrel nodes; turret will not animate")
 	_model_loaded = true
 	return true
 
@@ -2101,8 +2127,32 @@ func _fire_tank_shell() -> void:
 	_tank_ammo -= 1
 	_tank_reloading = true
 	_tank_reload_timer = float(_car_definition.get("reload_time_s", 6.0))
-	if _vehicle_audio != null and not _audio_suspended:
-		_vehicle_audio.play_tank_fire()
+	# 0.3.34: barrel recoil — kick the barrel back on fire, then settle.
+	if _tank_barrel_node != null and is_instance_valid(_tank_barrel_node):
+		var recoil_t := Timer.new()
+		recoil_t.one_shot = true
+		recoil_t.wait_time = 0.12
+		recoil_t.timeout.connect(func() -> void:
+			if is_instance_valid(_tank_barrel_node):
+				_tank_barrel_node.rotation = Vector3(_barrel_angle_deg, 0.0, 0.0)
+		)
+		add_child(recoil_t)
+		recoil_t.start()
+		_tank_barrel_node.rotation = Vector3(_barrel_angle_deg + 0.25, 0.0, 0.0)
+	# Muzzle flash visual.
+	var flash := Node3D.new()
+	flash.global_position = muzzle_global.origin
+	var flash_mesh := MeshInstance3D.new()
+	flash_mesh.mesh = SphereMesh.new()
+	flash_mesh.mesh.size = Vector3(0.3, 0.3, 0.3)
+	flash.add_child(flash_mesh)
+	var flash_t := Timer.new()
+	flash_t.one_shot = true
+	flash_t.wait_time = 0.08
+	flash_t.timeout.connect(func() -> void: flash.queue_free())
+	flash.add_child(flash_t)
+	flash_t.start()
+	get_tree().get_current_scene().add_child(flash)
 
 
 ## 0.3.34: differential tread steering for tank mode — left/right tread
