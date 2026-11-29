@@ -58,9 +58,16 @@ public class Hud : MonoBehaviour
     // --- pedals / buttons (bottom right) ---
     private Image _btnGas, _btnBrake, _btnNitro, _btnDrift;
     private Image _btnSteerL, _btnSteerR;
+    private Image _btnCam;           // round camera mode switch
+    private Text _creditsText;       // top-left CR counter
+    private Text _carNameText;       // current car name
+    private ChaseCamera _chaseCam;
 
     private VehicleController _vehicle;
     private DriverInput _input;
+
+    /// <summary>Assigned by bootstrap so the HUD can colour the camera button.</summary>
+    public ChaseCamera ChaseCam { set { _chaseCam = value; } }
 
     public void Build(DriverInput input, VehicleController vehicle)
     {
@@ -96,6 +103,7 @@ public class Hud : MonoBehaviour
         BuildMinimapAndIgnition();
         BuildSteeringWheel();
         BuildPedals();
+        BuildCreditsAndCamera();
 
         Layout();
     }
@@ -344,6 +352,59 @@ public class Hud : MonoBehaviour
             RoundBtnSize, v => _input.TouchRight = v);
     }
 
+    private void BuildCreditsAndCamera()
+    {
+        // credits counter (top-left, under ignition)
+        var crGo = new GameObject("CreditsRow");
+        crGo.transform.SetParent(_safePanel, false);
+        var crt = crGo.AddComponent<RectTransform>();
+        crt.anchorMin = crt.anchorMax = new Vector2(0f, 1f);
+        crt.pivot = new Vector2(0f, 1f);
+        crt.sizeDelta = new Vector2(300f, 34f);
+        crt.anchoredPosition = new Vector2(_safeX + 150f, -_safeY - IgnitionSize - 40f);
+        _creditsText = new GameObject("CreditsText").AddComponent<Text>();
+        _creditsText.transform.SetParent(crt, false);
+        _creditsText.font = BuiltinFont();
+        _creditsText.text = "CR: 0";
+        _creditsText.fontSize = 22;
+        _creditsText.alignment = TextAnchor.MiddleCenter;
+        _creditsText.color = Accent;
+        var crtrt = _creditsText.GetComponent<RectTransform>();
+        crtrt.anchorMin = crtrt.anchorMax = Vector2.one * 0.5f;
+        crtrt.sizeDelta = crt.sizeDelta;
+
+        // current car name (under credits)
+        var cnGo = new GameObject("CarNameRow");
+        cnGo.transform.SetParent(_safePanel, false);
+        var cnrt = cnGo.AddComponent<RectTransform>();
+        cnrt.anchorMin = cnrt.anchorMax = new Vector2(0f, 1f);
+        cnrt.pivot = new Vector2(0f, 1f);
+        cnrt.sizeDelta = new Vector2(300f, 30f);
+        cnrt.anchoredPosition = new Vector2(_safeX + 150f, -_safeY - IgnitionSize - 80f);
+        _carNameText = new GameObject("CarNameText").AddComponent<Text>();
+        _carNameText.transform.SetParent(cnrt, false);
+        _carNameText.font = BuiltinFont();
+        _carNameText.text = "—";
+        _carNameText.fontSize = 18;
+        _carNameText.alignment = TextAnchor.MiddleCenter;
+        _carNameText.color = TextDim;
+        var cnrtrt = _carNameText.GetComponent<RectTransform>();
+        cnrtrt.anchorMin = cnrtrt.anchorMax = Vector2.one * 0.5f;
+        cnrtrt.sizeDelta = cnrt.sizeDelta;
+
+        // camera mode switch button (round, right of pedals area)
+        _btnCam = MakeRoundBtn("BtnCam", "🎥", new Vector2(1f, 0f),
+            new Vector2(-_safeX - 60f, _safeY + 60f),
+            RoundBtnSize, v => { });
+        var camTrigger = _btnCam.gameObject.AddComponent<EventTrigger>();
+        var camDown = new EventTrigger.Entry { eventID = EventTriggerType.PointerDown };
+        camDown.callback.AddListener(_ => { _btnCam.color = Pressed; if (_chaseCam != null) _chaseCam.CycleMode(); });
+        camTrigger.triggers.Add(camDown);
+        var camUp = new EventTrigger.Entry { eventID = EventTriggerType.PointerUp };
+        camUp.callback.AddListener(_ => _btnCam.color = Dim);
+        camTrigger.triggers.Add(camUp);
+    }
+
     private Image MakePedal(string name, string label, Vector2 anchor, Vector2 pos, Vector2 size, System.Action<bool> setHeld)
     {
         var go = new GameObject(name);
@@ -470,6 +531,25 @@ public class Hud : MonoBehaviour
         // --- ignition button colour ---
         if (_ignitionImg != null)
             _ignitionImg.color = _vehicle.EngineOn ? new Color(0.2f, 0.7f, 0.25f, 0.85f) : Dim;
+
+        // --- credits + car name (top-left) ---
+        if (_creditsText != null && CreditSystem.Instance != null)
+            _creditsText.text = "CR: " + CreditSystem.Instance.Credits.ToString();
+        if (_carNameText != null && _vehicle != null)
+        {
+            // find chosen spec by matching audio bank / mass — show fallback name
+            var spec = CarCatalog.Default;
+            _carNameText.text = spec != null ? spec.displayName : "—";
+        }
+
+        // --- camera button colour by mode ---
+        if (_btnCam != null && _chaseCam != null)
+        {
+            var modeColor = _chaseCam.CurrentMode == ChaseCamera.Mode.Chase ? new Color(0.4f, 0.7f, 1f, 0.85f) :
+                            _chaseCam.CurrentMode == ChaseCamera.Mode.Hood ? new Color(0.7f, 0.4f, 1f, 0.85f) :
+                            new Color(1f, 0.7f, 0.4f, 0.85f);
+            _btnCam.color = modeColor;
+        }
 
         // --- steering wheel rotation ---
         if (_wheelOuter != null && _input != null)

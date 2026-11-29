@@ -39,6 +39,9 @@ public class GameBootstrap : MonoBehaviour
     private GameObject _fallback;
     private GameObject _carGo;
     private CarSelector _selector;
+    private ChaseCamera _chaseCam;
+    private CreditSystem _credits;
+    private float _lastCarZ;
     private bool _gameStarted;
 
     private void Awake()
@@ -134,6 +137,12 @@ public class GameBootstrap : MonoBehaviour
         var chase = camGo.AddComponent<ChaseCamera>();
         chase.Target = _carGo.transform;
         chase.Vehicle = _vehicle;
+        _chaseCam = chase;
+        if (_hud != null) _hud.ChaseCam = chase;
+
+        // --- credit system (persists across cars) ---
+        var csGo = new GameObject("CreditSystem");
+        _credits = csGo.AddComponent<CreditSystem>();
 
         // --- HUD + UI event system ---
         var esGo = new GameObject("EventSystem");
@@ -163,9 +172,20 @@ public class GameBootstrap : MonoBehaviour
 
     private void Update()
     {
-        if (_gameStarted) return;
         // Re-layout HUD safe area on resize/orientation change
         if (_hud != null) _hud.KeepLayout();
+
+        if (!_gameStarted || _vehicle == null) return;
+
+        // Earn credits for forward distance driven.
+        float dz = _vehicle.transform.position.z - _lastCarZ;
+        if (dz > 0f && _credits != null)
+            _credits.AddDistanceMeters(dz);
+        _lastCarZ = _vehicle.transform.position.z;
+
+        // Camera mode switch: C key or touch button on HUD.
+        if (Input.GetKeyDown(KeyCode.C) && _chaseCam != null)
+            _chaseCam.CycleMode();
     }
 
     /// <summary>Called when the player taps PLAY in the garage.</summary>
@@ -190,6 +210,7 @@ public class GameBootstrap : MonoBehaviour
         _vehicle.DownforceCoef = spec.downforceCoef;
         _vehicle.SetIgnition(false); // engine off for new car
         _vehicle.Gear = 0;
+        _lastCarZ = _vehicle.transform.position.z;
 
         // Audio bank per car.
         _engineAudio.BankName = spec.audioBank;
