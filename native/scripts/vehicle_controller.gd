@@ -152,6 +152,31 @@ var _tank_barrel_node: Node3D
 var _tank_muzzle_node: Node3D
 var _tank_shell_scene: PackedScene
 
+# 0.3.37 Aircraft mode — the converted RichTown airliner.  When
+# vehicle_mode == "aircraft" the controller blends a ground taxi model into a
+# lift-based flight model once the aircraft passes rotate speed; the gear,
+# ailerons, elevators, rudder and flaps are animated from the GLB nodes.
+var _aircraft_mode := false
+var _airborne := false
+var _airspeed_ms := 0.0
+var _pitch_deg := 0.0
+var _bank_deg := 0.0
+var _yaw_deg := 0.0
+var _throttle := 0.0
+var _gear_down := true
+var _gear_t := 1.0                 # 1 = fully down, 0 = retracted
+var _lift_speed := 68.0
+var _rotate_speed := 74.0
+var _stall_speed := 52.0
+var _aileron_l: Node3D
+var _aileron_r: Node3D
+var _elevator_l: Node3D
+var _elevator_r: Node3D
+var _rudder: Node3D
+var _flap_l: Node3D
+var _flap_r: Node3D
+var _gear_node: Node3D
+
 # 0.3.35 Tank recoil & effects state.
 var _tank_recoil_angle := 0.0        # barrel recoil angle (radians, kicks up on fire)
 var _tank_recoil_settle_rate := 8.0  # rad/s return to aim
@@ -320,6 +345,14 @@ func _apply_car_definition() -> void:
 	_tuning_level = 0
 	_license_plate = String(car.get("default_plate", "NITCHES"))
 	_tank_mode = String(car.get("vehicle_mode", "")) == "tank"
+	_aircraft_mode = String(car.get("vehicle_mode", "")) == "aircraft"
+	_lift_speed = float(car.get("lift_speed_ms", 68.0))
+	_rotate_speed = float(car.get("rotate_speed_ms", 74.0))
+	_stall_speed = float(car.get("stall_speed_ms", 52.0))
+	_airborne = false
+	_pitch_deg = 0.0
+	_bank_deg = 0.0
+	_yaw_deg = 0.0
 	_tank_ammo = int(car.get("ammo_capacity", 40))
 	_tank_reload_timer = float(car.get("reload_time_s", 6.0))
 	_turret_angle_deg = 0.0
@@ -660,6 +693,19 @@ func _load_car_model() -> bool:
 		_tank_muzzle_node = _find_tank_node(model, muzzle_candidates) as Node3D
 		if _tank_turret_node == null or _tank_barrel_node == null:
 			push_warning("Tank model missing Turret/Barrel nodes; turret will not animate")
+
+	# 0.3.37: locate the airliner's control-surface pivots.
+	if _aircraft_mode:
+		_aileron_l = model.find_child("AileronL", true, false) as Node3D
+		_aileron_r = model.find_child("AileronR", true, false) as Node3D
+		_elevator_l = model.find_child("ElevatorL", true, false) as Node3D
+		_elevator_r = model.find_child("ElevatorR", true, false) as Node3D
+		_rudder = model.find_child("Rudder", true, false) as Node3D
+		_flap_l = model.find_child("FlapL", true, false) as Node3D
+		_flap_r = model.find_child("FlapR", true, false) as Node3D
+		_gear_node = model.find_child("LandingGear", true, false) as Node3D
+		if _aileron_l == null or _elevator_l == null or _gear_node == null:
+			push_warning("Airliner model missing control-surface nodes; flight surfaces will not animate")
 
 
 func _find_tank_node(root: Node, candidates: Array[String]) -> Node:
@@ -2096,6 +2142,9 @@ func _update_drivetrain(delta: float) -> void:
 	# 0.3.34: tank mode replaces wheel drive with differential treads.
 	if _tank_mode:
 		_apply_tank_treads(delta, throttle_input, -throttle_input)
+	# 0.3.37: aircraft mode blends taxi into lift-based flight.
+	if _aircraft_mode:
+		_apply_aircraft_flight(delta, throttle_input)
 
 
 func shift_gear_up() -> void:
@@ -3070,3 +3119,116 @@ func toggle_manual_transmission() -> bool:
 		_coupled_rpm = _coupled_rpm_for_gear(_drivetrain_forward_speed, _current_gear)
 		_engine_rpm = clampf(maxf(_coupled_rpm, _idle_rpm), _idle_rpm, _redline_rpm)
 	return _manual_transmission
+
+
+## ── 0.3.37 airliner flight model ────────────────────────────────────────────
+## Below rotate speed the airliner taxis on its gear with the normal vehicle
+## physics; above it the wings carry the weight and the controller takes over
+## the vertical axis.  This is deliberately arcade-flight (the project is a
+## festival racer, not a simulator): lift ramps in smoothly, banking turns the
+## aircraft, and stalling drops the nose.
+func _apply_aircraft_flight(delta: float, throttle_input: float) -> void:
+	_throttle = clampf(throttle_input, -0.35, 1.0)
+	_airspeed_ms = linear_velocity.length()
+
+	var steer_input := Input.get_axis(&"steer_right", &"steer_left")
+	var pitch_input := Input.get_axis(&"tank_barrel_down", &"tank_barrel_up")
+	if Input.is_action_just_pressed(&"handbrake"):
+		_set_gear(not _gear_down)
+
+	# Ground roll: hold the nosewheel until the aircraft has flying speed.
+	if not _airborne:
+		_pitch_deg = lerpf(_pitch_deg, 0.0, clampf(delta * 3.0, 0.0, 1.0))
+		_bank_deg = lerpf(_bank_deg, 0.0, clampf(delta * 3.0, 0.0, 1.0))
+		_airborne = _airspeed_ms >= _rotate_speed and _pitch_deg > deg_to_rad(1.0)
+		_apply_aircraft_surfaces(steer_input, pitch_input)
+		return
+
+	# --- airborne ---
+	var roll_rate := float(_car_definition.get("yoke_roll_rate", 1.15))
+	var pitch_rate := float(_car_definition.get("yoke_pitch_rate", 0.85))
+	var max_bank := float(_car_definition.get("max_bank_deg", 38.0))
+	var max_pitch := float(_car_definition.get("max_pitch_deg", 18.0))
+
+	_bank_deg = clampf(_bank_deg - steer_input * roll_rate * 60.0 * delta, -max_bank, max_bank)
+	_pitch_deg = clampf(_pitch_deg + pitch_input * pitch_rate * 30.0 * delta, -max_pitch, max_pitch)
+
+	# Stall: below stall speed the nose drops and lift collapses.
+	var speed_ratio := clampf(_airspeed_ms / maxf(_lift_speed, 1.0), 0.0, 1.6)
+	if _airspeed_ms < _stall_speed:
+		_pitch_deg = lerpf(_pitch_deg, -max_pitch, clampf(delta * 1.6, 0.0, 1.0))
+		speed_ratio *= 0.35
+
+	# Lift: vertical velocity target from pitch + throttle, applied as a
+	# velocity rather than a force so the ship stays stable at any framerate.
+	var climb := float(_car_definition.get("climb_rate_ms", 12.5))
+	var target_vy := sin(_pitch_deg) * _airspeed_ms * 0.55 + (_throttle * climb * 0.35)
+	target_vy -= (1.0 - clampf(speed_ratio, 0.0, 1.0)) * 22.0   # sink when slow
+	linear_velocity.y = lerpf(linear_velocity.y, target_vy, clampf(delta * 2.2, 0.0, 1.0))
+
+	# Bank converts to a yaw rate, so a coordinated turn comes out of the roll.
+	if absf(_bank_deg) > 0.5:
+		var turn := deg_to_rad(_bank_deg) * 0.55 * clampf(_airspeed_ms / _lift_speed, 0.2, 1.6)
+		rotate_object_local(Vector3.UP, turn * delta)
+
+	# Keep the hull aligned with the flight attitude.  The rigid body is driven
+	# by velocity, so only its rotation is steered here.  Yaw is preserved from
+	# the current transform so the bank-to-turn above is not undone.
+	var desired_basis := Basis.from_euler(
+		Vector3(deg_to_rad(_pitch_deg), rotation.y, deg_to_rad(_bank_deg)), EULER_ORDER_YXZ)
+	global_transform.basis = global_transform.basis.slerp(
+		desired_basis, clampf(delta * 3.0, 0.0, 1.0)).orthonormalized()
+
+	_apply_aircraft_surfaces(steer_input, pitch_input)
+
+
+func _apply_aircraft_surfaces(steer: float, pitch: float) -> void:
+	var deflection := deg_to_rad(22.0)
+	if _aileron_l != null:
+		_aileron_l.rotation.x = steer * deflection
+	if _aileron_r != null:
+		_aileron_r.rotation.x = -steer * deflection
+	if _elevator_l != null:
+		_elevator_l.rotation.x = pitch * deflection
+	if _elevator_r != null:
+		_elevator_r.rotation.x = pitch * deflection
+	if _rudder != null:
+		_rudder.rotation.y = -steer * deflection * 0.6
+
+
+func _set_gear(down: bool) -> void:
+	if _gear_down == down:
+		return
+	_gear_down = down
+	var duration := float(_car_definition.get("gear_retract_time_s", 3.5))
+	if _gear_node == null:
+		return
+	var tween := create_tween()
+	tween.tween_property(_gear_node, "position:y", 0.0 if down else -float(_car_definition.get("height_m", 12.5)) * 0.5, duration)
+	if _flap_l != null:
+		tween.parallel().tween_property(_flap_l, "rotation:x", 0.0 if down else deg_to_rad(-18.0), duration)
+	if _flap_r != null:
+		tween.parallel().tween_property(_flap_r, "rotation:x", 0.0 if down else deg_to_rad(-18.0), duration)
+
+
+func get_aircraft_mode() -> bool:
+	return _aircraft_mode
+
+
+func get_airborne() -> bool:
+	return _airborne
+
+
+func get_airspeed_ms() -> float:
+	return _airspeed_ms
+
+
+func get_flight_attitude() -> Dictionary:
+	return {
+		"pitch_deg": _pitch_deg,
+		"bank_deg": _bank_deg,
+		"airspeed_ms": _airspeed_ms,
+		"airborne": _airborne,
+		"gear_down": _gear_down,
+		"throttle": _throttle,
+	}

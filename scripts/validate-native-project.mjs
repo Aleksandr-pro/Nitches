@@ -97,19 +97,19 @@ assert(preset.includes('platform="Android"'), 'Android export preset is missing'
 assert(preset.includes('architectures/arm64-v8a=true'), 'ARM64 Android export is not enabled');
 assert(preset.includes('package/unique_name="io.nitches.horizon"'), 'Android package id differs from io.nitches.horizon');
 assert(preset.includes('include_filter="*.json"'), 'Android export must explicitly include non-resource JSON world data');
-assert(project.includes('config/version="0.3.32-native-alpha"'), 'Native project version metadata must match 0.3.32-native-alpha');
-assert(preset.includes('version/code=98'), 'Native 0.3.32 must bump Android versionCode to 98');
-assert(preset.includes('version/name="0.3.32-native-alpha"'), 'Native version name must be 0.3.32-native-alpha');
-assert(mainMenuScript.includes('Nitches 0.3.32-native-alpha'), 'Main menu version label must match the native export version');
-assert(preset.includes('application/file_version="0.3.32"') && preset.includes('application/product_version="0.3.32"'), 'Desktop file/product versions must match native 0.3.32');
+assert(project.includes('config/version="0.3.37-native-alpha"'), 'Native project version metadata must match 0.3.37-native-alpha');
+assert(preset.includes('version/code=103'), 'Native 0.3.37 must bump Android versionCode to 103');
+assert(preset.includes('version/name="0.3.37-native-alpha"'), 'Native version name must be 0.3.37-native-alpha');
+assert(mainMenuScript.includes('Nitches 0.3.37-native-alpha'), 'Main menu version label must match the native export version');
+assert(preset.includes('application/file_version="0.3.37"') && preset.includes('application/product_version="0.3.37"'), 'Desktop file/product versions must match native 0.3.37');
 // 0.3.25: parked-only player character, ported from the
 // arena/1f423e59 feature branch (where it shipped as "0.2.63")
 // and adapted to the icons-instead-of-words HUD rule: an original
 // low-poly avatar GLB appears beside the parked car, the vehicle
 // freezes, driving controls hide, re-entering removes the actor.
-assert(syncScript.includes("'native/assets/characters/vitruvian_body.glb', 'characters/vitruvian_body.glb'"), 'Native asset sync must stage the Vitruvian player character GLB');
+assert(syncScript.includes("'src/assets/models/characters/vitruvian/vitruvian_body.glb'") && syncScript.includes("'src/assets/models/characters/vitruvian/vitruvian_head.glb'"), 'Native asset sync must stage the Vitruvian body AND head GLBs from src/');
 assert(mainScript.includes('PlayerCharacterScene := preload("res://assets/characters/vitruvian_body.glb")'), 'Native game must preload the staged Vitruvian player character');
-const playerCharacterBytes = await readFile('native/assets/characters/vitruvian_body.glb');
+const playerCharacterBytes = await readFile('src/assets/models/characters/vitruvian/vitruvian_body.glb');
 const playerCharacter = parseGlbJson(playerCharacterBytes);
 assert(playerCharacterBytes.readUInt32LE(8) === playerCharacterBytes.length, 'Player character GLB total length is invalid');
 // ~106k tris — photorealistic detailed geometry, above the old 6,886 limit
@@ -184,7 +184,7 @@ assert(preset.includes('platform="Windows Desktop"') && preset.includes('name="W
 assert(preset.includes('platform="Linux"') && preset.includes('name="Linux"'), 'Linux desktop export preset is missing');
 assert((preset.match(/include_filter="\*\.json"/g) ?? []).length >= 3, 'Android, Windows and Linux presets must all include the JSON world data');
 assert(preset.includes('application/modify_resources=false'), 'Windows export from Linux CI must not require rcedit (application/modify_resources=false)');
-assert(preset.includes('application/file_version="0.3.32"') && preset.includes('application/product_version="0.3.32"'), 'Desktop Windows version metadata must match native 0.3.32');
+assert(preset.includes('application/file_version="0.3.37"') && preset.includes('application/product_version="0.3.37"'), 'Desktop Windows version metadata must match native 0.3.37');
 assert(preset.includes('binary_format/include_pck=true'), 'Desktop exports must embed the PCK for single-file install-and-play builds');
 for (const marker of ['--export-release Windows', '--export-release Linux', '--native-smoke', 'NitchesHorizonNative-windows', 'NitchesHorizonNative-linux']) {
   assert(desktopWorkflow.includes(marker), `Desktop workflow marker is missing: ${marker}`);
@@ -2026,7 +2026,7 @@ console.log('0.3.26 scenic photo spots OK (8 spots, vista sign, corridor saturat
   // 0.3.36: VitruvianGodot uses a Mixamo rig (mixamorig:Hips, mixamorig:Spine,
   // mixamorig:Head, mixamorig:LeftUpLeg, etc.) — different joint naming from the
   // legacy 12-joint procedural avatar.  Validate the Mixamo skeleton instead.
-  const characterBytes0328 = await readFile('native/assets/characters/vitruvian_body.glb');
+  const characterBytes0328 = await readFile('src/assets/models/characters/vitruvian/vitruvian_body.glb');
   const characterJson0328 = parseGlbJson(characterBytes0328);
   const nodeNames0328 = new Set((characterJson0328.nodes ?? []).map((node0328) => node0328.name));
   for (const joint0328 of ['mixamorig:Hips', 'mixamorig:Spine', 'mixamorig:Head', 'mixamorig:LeftUpLeg', 'mixamorig:LeftLeg', 'mixamorig:LeftFoot', 'mixamorig:RightUpLeg', 'mixamorig:RightLeg', 'mixamorig:RightFoot', 'mixamorig:LeftShoulder', 'mixamorig:LeftArm', 'mixamorig:RightShoulder', 'mixamorig:RightArm']) {
@@ -2046,7 +2046,7 @@ console.log('0.3.26 scenic photo spots OK (8 spots, vista sign, corridor saturat
 // face/body/hair/iris/sclera textures, Mixamo rig, Idle/Walk/Sway/
 // Turn/Wave/HappyIdle animations.  Single-instance asset, ~106k tris.
 {
-  const characterBytes0329 = await readFile('native/assets/characters/vitruvian_body.glb');
+  const characterBytes0329 = await readFile('src/assets/models/characters/vitruvian/vitruvian_body.glb');
   const characterJson0329 = parseGlbJson(characterBytes0329);
   // PBR materials with embedded textures (no COLOR_0 vertex tint —
   // Vitruvian uses full PBR albedo/normal/roughness maps).
@@ -2067,32 +2067,39 @@ console.log('0.3.26 scenic photo spots OK (8 spots, vista sign, corridor saturat
 // strand hair, fabric weaves, denim twill, leather grain, treaded
 // soles; append-only Skin - face / Fingernails materials.
 {
-  // 0.3.36: VitruvianGodot uses external PBR texture PNGs (vit_face_bc.png,
-  // vit_face_n.png, vit_face_rough.png, vit_body_bc.png, vit_body_n.png,
-  // vit_body_rough.png, vit_hair_*.png, vit_iris.png, vit_sclera.png,
-  // vit_mouth.png, vit_lash_atlas.png) staged next to the GLB in
-  // native/assets/characters/.
+  // 0.3.37: the avatar is TWO GLBs.  The upstream body stops at the neck, so
+  // vitruvian_head.glb rides the mixamorig:Head bone (player_character.gd
+  // parents it with a BoneAttachment3D).  Both carry their PBR maps as
+  // external textures resolved at runtime by player_character.gd.
   const fs = await import('fs');
-  const charDir = 'native/assets/characters';
+  const charDir = 'src/assets/models/characters/vitruvian/textures';
   const requiredTextures = [
-    'vit_face_bc.png', 'vit_face_n.png', 'vit_face_rough.png',
-    'vit_body_bc.png', 'vit_body_n.png', 'vit_body_rough.png',
-    'vit_hair_diffuse.png', 'vit_hair_normal.png', 'vit_hair_opacity.png',
-    'vit_iris.png', 'vit_sclera.png', 'vit_mouth.png',
+    'vit_face_bc.jpg', 'vit_face_n.jpg', 'vit_face_rough.jpg',
+    'vit_body_bc.jpg', 'vit_body_n.jpg', 'vit_body_rough.jpg',
+    'vit_iris.jpg', 'vit_sclera.png', 'vit_mouth.jpg', 'vit_fabric_n.png',
   ];
   for (const tex of requiredTextures) {
     assert(fs.existsSync(`${charDir}/${tex}`), `Vitruvian texture is missing: ${tex}`);
   }
-  console.log('0.3.36 Vitruvian Godot PBR textures OK (face/body/hair/eye maps staged)');
-  // Vitruvian materials embed PBR metallicRoughness/baseColor/normal maps
-  // via external textures — UVs present on every mesh primitive.
-  const pcBytes = await readFile('native/assets/characters/vitruvian_body.glb');
+  const pcBytes = await readFile('src/assets/models/characters/vitruvian/vitruvian_body.glb');
   const pcJson = parseGlbJson(pcBytes);
-  const hasUv0330 = (pcJson.meshes ?? []).every((mesh0330) => (mesh0330.primitives ?? []).every((prim0330) => prim0330.attributes?.TEXCOORD_0 !== undefined));
-  assert(hasUv0330, 'Vitruvian avatar must carry TEXCOORD_0 on every primitive');
-  const textured0330 = (pcJson.materials ?? []).length;
-  assert(textured0330 >= 4, `Vitruvian avatar materials: ${textured0330} (VitBody/VitShoes/VitPants/VitShirt)`);
-  console.log('0.3.30 photoreal textured player character OK (external PBR maps, UVs on all primitives)');
+  const headBytes = await readFile('src/assets/models/characters/vitruvian/vitruvian_head.glb');
+  const headJson = parseGlbJson(headBytes);
+  // Body without a head is the exact bug this version fixes: the neck stump
+  // tops out at 1.50 m and there is no face geometry.
+  assert(headBytes.length > 1000000, 'Vitruvian head GLB must be present — the body GLB is headless');
+  assert((headJson.materials ?? []).some((m) => m.name === 'VitSkin'), 'Vitruvian head must carry the VitSkin face material');
+  assert((headJson.materials ?? []).some((m) => m.name === 'VitIris' || m.name === 'VitIris.001'), 'Vitruvian head must carry eye materials');
+  // Textures must actually be referenced by the GLBs, not just sit on disk —
+  // the earlier 0.3.36 pass shipped both files untextured, which is why the
+  // man rendered as grey clay.
+  const bodyTextured = (pcJson.materials ?? []).some((m) => m.pbrMetallicRoughness?.baseColorTexture !== undefined);
+  assert(bodyTextured, 'Vitruvian body materials must reference a base colour texture');
+  const headTextured = (headJson.materials ?? []).some((m) => m.pbrMetallicRoughness?.baseColorTexture !== undefined);
+  assert(headTextured, 'Vitruvian head materials must reference a base colour texture');
+  assert((pcJson.images ?? []).length >= 3 && (headJson.images ?? []).length >= 3,
+    'Vitruvian GLBs must reference their PBR maps (body and head)');
+  console.log(`0.3.37 photoreal human OK (body ${(pcJson.images ?? []).length} maps + head ${(headJson.images ?? []).length} maps, Mixamo rig)`);
 }
 
 
@@ -2113,6 +2120,72 @@ assert(mainScript.includes('08a0_car_bugatti_chiron') && mainScript.includes('"c
 assert(syncScript.includes('bugatti_chiron: [900, 1602, 2000, 3735, 5000, 6478, 7000]'), 'Native 0.3.31 asset sync must stage the complete Bugatti bank');
 assert(audioCredits.includes('478597') && audioCredits.includes('177184') && audioCredits.includes('Bygatti'), 'Native 0.3.31 audio credits must document the Bugatti bank sources honestly');
 console.log('0.3.31 fifth car (Bygatti Shiron Super Sport) OK');
+
+// 0.3.37: M1 Abrams is a real, staged, rigged asset.  It was never committed
+// before: the catalogue pointed at res://assets/vehicles/tank_m1_abrams.glb
+// while nothing staged it, so the tank silently fell back to a box.
+{
+  const tankBytes = await readFile('src/assets/models/vehicles/tank_m1_abrams.glb');
+  const tankJson = parseGlbJson(tankBytes);
+  const tankNodeNames = new Set((tankJson.nodes ?? []).map((n) => n.name));
+  for (const requiredNode of ['Tank', 'Hull', 'Turret', 'Barrel', 'Muzzle']) {
+    assert(tankNodeNames.has(requiredNode), `M1 Abrams rig node is missing: ${requiredNode}`);
+  }
+  const tankMat = (tankJson.materials ?? []).find((m) => m.name === 'TankArmour');
+  assert(tankMat != null, 'M1 Abrams must carry the TankArmour material');
+  assert(tankMat.pbrMetallicRoughness?.baseColorTexture !== undefined,
+    'M1 Abrams armour must be textured — the upstream model.glb had no materials at all');
+  assert((tankJson.images ?? []).length >= 2, 'M1 Abrams must reference its baked armour maps');
+  let tankTris = 0;
+  for (const mesh of tankJson.meshes ?? []) {
+    for (const prim of mesh.primitives ?? []) {
+      if (prim.indices !== undefined) tankTris += Math.floor((tankJson.accessors[prim.indices]?.count ?? 0) / 3);
+    }
+  }
+  assert(tankTris >= 40000 && tankTris <= 80000,
+    `M1 Abrams tris ${tankTris} outside the 40000-80000 mobile budget`);
+  assert(carCatalogScript.includes('"turret_node_path": "Turret"') && carCatalogScript.includes('"barrel_node_path": "Turret/Barrel"'),
+    'Catalogue must point the turret rig at the converted GLB nodes');
+  assert(carCatalogScript.includes('"owned_by_default": true') , 'tank unlock flag');
+  // The tank must be selectable without grinding 250 000 CR — the old price
+  // made it unreachable from a 15 000 CR start, which read as "cant get in".
+  const tankBlock = carCatalogScript.slice(carCatalogScript.indexOf('static func _tank()'));
+  const tankPrice = Number((tankBlock.match(/"price_cr":\s*(\d+)/) ?? [0, 999999])[1]);
+  assert(tankPrice === 0, `M1 Abrams must be a free test-drive vehicle, price_cr=${tankPrice}`);
+  assert(syncScript.includes("'src/assets/models/vehicles/tank_m1_abrams.glb'"),
+    'Native asset sync must stage the converted M1 Abrams GLB');
+  console.log(`0.3.37 M1 Abrams OK (${tankTris} tris, Hull/Turret/Barrel/Muzzle rig, textured, free)`);
+}
+
+// 0.3.37: the airport airliner is now a flyable vehicle, not a backdrop.
+{
+  const jetBytes = await readFile('src/assets/models/vehicles/airliner_jet.glb');
+  const jetJson = parseGlbJson(jetBytes);
+  const jetNodes = new Set((jetJson.nodes ?? []).map((n) => n.name));
+  for (const requiredNode of ['Airliner', 'Fuselage', 'Wings', 'Tail', 'LandingGear',
+    'AileronL', 'AileronR', 'ElevatorL', 'ElevatorR', 'Rudder', 'FlapL', 'FlapR']) {
+    assert(jetNodes.has(requiredNode), `Airliner rig node is missing: ${requiredNode}`);
+  }
+  const jetBody = (jetJson.materials ?? []).find((m) => m.name === 'AirlinerBody');
+  assert(jetBody != null, 'Airliner must carry the AirlinerBody material');
+  assert(jetBody.pbrMetallicRoughness?.baseColorTexture !== undefined,
+    'Airliner livery must be textured — the airport prop it came from had no maps');
+  let jetTris = 0;
+  for (const mesh of jetJson.meshes ?? []) {
+    for (const prim of mesh.primitives ?? []) {
+      if (prim.indices !== undefined) jetTris += Math.floor((jetJson.accessors[prim.indices]?.count ?? 0) / 3);
+    }
+  }
+  assert(jetTris >= 3000 && jetTris <= 20000, `Airliner tris ${jetTris} outside 3000-20000`);
+  const jetBlock = carCatalogScript.slice(carCatalogScript.indexOf('static func _airliner()'));
+  assert(jetBlock.includes('"vehicle_mode": "aircraft"'), 'Airliner must drive the aircraft flight model');
+  assert(jetBlock.includes('"owned_by_default": true'), 'Airliner must be enterable without a purchase');
+  assert(vehicleScript.includes('func _apply_aircraft_flight') && vehicleScript.includes('func get_flight_attitude'),
+    'Vehicle controller must implement the aircraft flight model');
+  assert(syncScript.includes("'src/assets/models/vehicles/airliner_jet.glb'"),
+    'Native asset sync must stage the converted airliner');
+  console.log(`0.3.37 Airliner OK (${jetTris} tris, gear + control surfaces, textured, flyable)`);
+}
 // ---------------------------------------------------------------------------
 // 0.3.32: menu usability pass — every list scrolls by finger drag over
 // the cards themselves (DragScrollContainer eats the release after a

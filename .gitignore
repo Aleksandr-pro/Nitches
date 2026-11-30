@@ -14,3 +14,7 @@ native/.godot/
 native/android/
 native/build/
 native/icon.svg.import
+
+# 0.3.37 tank conversion intermediate. The 24 MB upstream model.glb is a build
+# input for scripts/convert_tank_abrams.py; only the converted, rigged GLB ships.
+src/assets/models/vehicles/tank_m1_abrams_raw.glb

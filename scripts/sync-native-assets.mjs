@@ -14,11 +14,23 @@ const destinationRoot = 'native/assets';
 
 const modelCopies = [
   ['public/assets/models/cars/mustang/mustang.glb', 'vehicles/mustang.glb', 'mustang'],
-  ['native/assets/characters/vitruvian_body.glb', 'characters/vitruvian_body.glb'],
+  // 0.3.37: VitruvianGodot photoreal player.  Canonical sources live under
+  // src/ — NOT under native/assets/, which this script wipes at startup.
+  ['src/assets/models/characters/vitruvian/vitruvian_body.glb', 'characters/vitruvian_body.glb'],
+  ['src/assets/models/characters/vitruvian/vitruvian_head.glb', 'characters/vitruvian_head.glb'],
   ['src/assets/models/cars/audi_r8_v10_plus.glb', 'vehicles/audi_r8_v10_plus.glb'],
   ['src/assets/models/cars/chevrolet_camaro_ss.glb', 'vehicles/chevrolet_camaro_ss.glb'],
   ['src/assets/models/cars/mercedes_benz_560_sel.glb', 'vehicles/mercedes_benz_560_sel.glb'],
   ['src/assets/models/cars/bugatti_chiron_super_sport.glb', 'vehicles/bugatti_chiron_super_sport.glb'],
+  // 0.3.37: the M1 Abrams was never actually in the repo — car_catalog pointed
+  // at res://assets/vehicles/tank_m1_abrams.glb but nothing staged it, so the
+  // tank always fell back to the procedural box visual.  Converted by
+  // scripts/convert_tank_abrams.py (Hull/Turret/Barrel/Muzzle rig, baked PBR).
+  ['src/assets/models/vehicles/tank_m1_abrams.glb', 'vehicles/tank_m1_abrams.glb'],
+  ['src/assets/models/vehicles/tank_m1_abrams_parts.glb', 'vehicles/tank_m1_abrams_parts.glb'],
+  // 0.3.37: the RichTown airport airliner turned into a flyable jet
+  // (scripts/convert_airliner.py adds gear, control surfaces and a livery).
+  ['src/assets/models/vehicles/airliner_jet.glb', 'vehicles/airliner_jet.glb'],
   ['src/assets/models/props/villa.glb', 'buildings/villa.glb'],
   ['src/assets/models/props/glass_tower.glb', 'buildings/glass_tower.glb'],
   ['src/assets/models/props/main_tower.glb', 'buildings/main_tower.glb'],
@@ -98,22 +110,19 @@ const uiCopies = [
   ['src/assets/ui/boot_splash_richtown.jpg', 'ui/boot_splash_richtown.jpg'],
   ['src/assets/ui/steering_wheel_common.png', 'ui/steering_wheel_common.png'],
   ['src/assets/audio/ui_click.wav', 'audio/ui_click.wav'],
-  // 0.3.36: VitruvianGodot photoreal PBR textures (face/body/hair/eye maps)
-  ['native/assets/characters/vit_face_bc.png', 'characters/vit_face_bc.png'],
-  ['native/assets/characters/vit_face_n.png', 'characters/vit_face_n.png'],
-  ['native/assets/characters/vit_face_rough.png', 'characters/vit_face_rough.png'],
-  ['native/assets/characters/vit_body_bc.png', 'characters/vit_body_bc.png'],
-  ['native/assets/characters/vit_body_n.png', 'characters/vit_body_n.png'],
-  ['native/assets/characters/vit_body_rough.png', 'characters/vit_body_rough.png'],
-  ['native/assets/characters/vit_hair_diffuse.png', 'characters/vit_hair_diffuse.png'],
-  ['native/assets/characters/vit_hair_normal.png', 'characters/vit_hair_normal.png'],
-  ['native/assets/characters/vit_hair_opacity.png', 'characters/vit_hair_opacity.png'],
-  ['native/assets/characters/vit_hair_ao.png', 'characters/vit_hair_ao.png'],
-  ['native/assets/characters/vit_hair_atlas.png', 'characters/vit_hair_atlas.png'],
-  ['native/assets/characters/vit_iris.png', 'characters/vit_iris.png'],
-  ['native/assets/characters/vit_sclera.png', 'characters/vit_sclera.png'],
-  ['native/assets/characters/vit_mouth.png', 'characters/vit_mouth.png'],
-  ['native/assets/characters/vit_lash_atlas.png', 'characters/vit_lash_atlas.png'],
+];
+
+// 0.3.37: VitruvianGodot PBR maps, resolved onto the avatar at runtime by
+// native/scripts/player_character.gd.  Repacked from the upstream 2048px PNGs
+// (albedo/normal/roughness to JPEG q94, alpha maps to 1024px) to drop the set
+// from 78 MB to 16 MB.  Canonical copies: src/assets/models/characters/vitruvian/.
+const vitruvianTextures = [
+  'vit_body_bc.jpg', 'vit_body_n.jpg', 'vit_body_rough.jpg',
+  'vit_face_bc.jpg', 'vit_face_n.jpg', 'vit_face_rough.jpg',
+  'vit_hair_normal.jpg', 'vit_iris.jpg', 'vit_mouth.jpg',
+  'vit_hair_diffuse.png', 'vit_hair_opacity.png', 'vit_sclera.png',
+  'vit_hair_ao.png', 'vit_hair_atlas.png', 'vit_lash_atlas.png',
+  'vit_fabric_n.png',
 ];
 
 // 0.2.35 recorded Shelby/Mustang bank.  The phase-aligned GT500 loops
@@ -318,6 +327,19 @@ for (const name of textureNames) {
   totalBytes += await copyOne(
     path.join('src/assets/textures/realworld', name),
     path.join('textures', name),
+  );
+}
+for (const name of vitruvianTextures) {
+  totalBytes += await copyOne(
+    path.join('src/assets/models/characters/vitruvian/textures', name),
+    path.join('characters/textures', name),
+  );
+}
+// 0.3.37: baked armour atlas for the converted M1 Abrams.
+for (const name of ['tank_armour_bc.jpg', 'tank_armour_n.jpg', 'tank_armour_rough.jpg', 'airliner_livery.jpg', 'airliner_rough.jpg']) {
+  totalBytes += await copyOne(
+    path.join('src/assets/models/vehicles/textures', name),
+    path.join('vehicles/textures', name),
   );
 }
 
