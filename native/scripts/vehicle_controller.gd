@@ -531,7 +531,8 @@ func _ensure_input_actions() -> void:
 	_ensure_action(&"gear_shift_down", [KEY_J, KEY_PAGEDOWN])
 	_ensure_action(&"handling_preset_toggle", [KEY_H])
 	_ensure_action(&"launch_control_arm", [KEY_L])
-	_ensure_action(&"tank_fire", [KEY_CTRL, KEY_MOUSE_BUTTON_RIGHT])
+	_ensure_action(&"tank_fire", [KEY_CTRL])
+	_ensure_mouse_action(&"tank_fire", MOUSE_BUTTON_RIGHT)
 	_ensure_action(&"tank_turret_left", [KEY_Q])
 	_ensure_action(&"tank_turret_right", [KEY_E])
 	_ensure_action(&"tank_barrel_up", [KEY_W])
@@ -553,6 +554,17 @@ func _ensure_action(action_name: StringName, keys: Array) -> void:
 		var event := InputEventKey.new()
 		event.physical_keycode = keycode
 		InputMap.action_add_event(action_name, event)
+
+
+func _ensure_mouse_action(action_name: StringName, button: MouseButton) -> void:
+	if not InputMap.has_action(action_name):
+		InputMap.add_action(action_name)
+	for existing in InputMap.action_get_events(action_name):
+		if existing is InputEventMouseButton and (existing as InputEventMouseButton).button_index == button:
+			return
+	var event := InputEventMouseButton.new()
+	event.button_index = button
+	InputMap.action_add_event(action_name, event)
 
 
 func _create_collision_shapes() -> void:
@@ -703,6 +715,7 @@ func _load_car_model() -> bool:
 		_gear_node = model.find_child("LandingGear", true, false) as Node3D
 		if _aileron_l == null or _elevator_l == null or _gear_node == null:
 			push_warning("Airliner model missing control-surface nodes; flight surfaces will not animate")
+	return true
 
 
 func _find_tank_node(root: Node, candidates: Array[String]) -> Node:
@@ -1856,7 +1869,7 @@ func _physics_process(delta: float) -> void:
 	# 0.3.34 Tank mode input.
 	if _tank_mode and _engine_state == ENGINE_RUNNING:
 		# Turret traverse: Q/E rotate the turret left/right relative to hull.
-		var turret_rate := float(_car_definition.get("turret_traverse_deg_s", 45.0)) * deg_to_rad
+		var turret_rate := float(_car_definition.get("turret_traverse_deg_s", 45.0)) * deg_to_rad(1.0)
 		if Input.is_action_pressed(&"tank_turret_left"):
 			_turret_angle_deg += turret_rate * delta
 		if Input.is_action_pressed(&"tank_turret_right"):
@@ -1864,15 +1877,15 @@ func _physics_process(delta: float) -> void:
 		_turret_angle_deg = wrapf(_turret_angle_deg, -PI, PI)
 
 		# Barrel elevation: Shift+W / Shift+S raise/lower the gun.
-		var barrel_rate := float(_car_definition.get("barrel_elevate_deg_s", 20.0)) * deg_to_rad
+		var barrel_rate := float(_car_definition.get("barrel_elevate_deg_s", 20.0)) * deg_to_rad(1.0)
 		if Input.is_action_pressed(&"tank_barrel_up") and Input.is_action_pressed(&"boost"):
 			_barrel_angle_deg = clampf(_barrel_angle_deg + barrel_rate * delta,
-				float(_car_definition.get("barrel_min_elevation_deg", -8.0)) * deg_to_rad,
-				float(_car_definition.get("barrel_max_elevation_deg", 18.0)) * deg_to_rad)
+				float(_car_definition.get("barrel_min_elevation_deg", -8.0)) * deg_to_rad(1.0),
+				float(_car_definition.get("barrel_max_elevation_deg", 18.0)) * deg_to_rad(1.0))
 		if Input.is_action_pressed(&"tank_barrel_down") and Input.is_action_pressed(&"boost"):
 			_barrel_angle_deg = clampf(_barrel_angle_deg - barrel_rate * delta,
-				float(_car_definition.get("barrel_min_elevation_deg", -8.0)) * deg_to_rad,
-				float(_car_definition.get("barrel_max_elevation_deg", 18.0)) * deg_to_rad)
+				float(_car_definition.get("barrel_min_elevation_deg", -8.0)) * deg_to_rad(1.0),
+				float(_car_definition.get("barrel_max_elevation_deg", 18.0)) * deg_to_rad(1.0))
 
 		# Fire: Ctrl or right mouse button.
 		if Input.is_action_just_pressed(&"tank_fire") and not _tank_reloading and _tank_ammo > 0:
