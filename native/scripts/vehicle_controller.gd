@@ -251,6 +251,13 @@ var _idle_rpm := ENGINE_IDLE_RPM
 var _redline_rpm := ENGINE_REDLINE_RPM
 var _shift_up_rpm := 5950.0
 var _shift_down_rpm := 2050.0
+# 0.3.37: `ratio` and `throttle_magnitude` were locals in _update_drivetrain but
+# are read from shift_gear_up/down, toggle_manual_transmission and the torque
+# path, so the whole script failed to parse ("Identifier not declared").  They
+# are real drivetrain state and belong on the object.
+var _selected_gear_ratio := 1.0
+var _throttle_magnitude := 0.0
+
 var _gear_ratios: Array[float] = [2.32, 1.69, 1.29, 1.00]
 var _reverse_ratio := REVERSE_RATIO
 var _final_drive := FINAL_DRIVE
@@ -2033,6 +2040,7 @@ func _update_drivetrain(delta: float) -> void:
 
 	_gear_shift_timer = maxf(_gear_shift_timer - delta, 0.0)
 	var ratio := _reverse_ratio if _reverse_engaged else _gear_ratios[_current_gear]
+	_selected_gear_ratio = ratio
 	_coupled_rpm = absf(_drivetrain_forward_speed) / maxf(_wheel_radius, 0.01) * 60.0 / TAU * ratio * _final_drive
 	_desired_automatic_gear = _current_gear
 	if not _reverse_engaged:
@@ -2054,7 +2062,7 @@ func _update_drivetrain(delta: float) -> void:
 	if not _manual_transmission and not _reverse_engaged and _gear_shift_timer <= 0.0:
 		if _desired_automatic_gear > _current_gear and throttle_input > -0.03:
 			_current_gear += 1
-			ratio = _gear_ratios[_current_gear]
+			_selected_gear_ratio = _gear_ratios[_current_gear]
 			_coupled_rpm = _coupled_rpm_for_gear(_drivetrain_forward_speed, _current_gear)
 			_engine_rpm = clampf(maxf(_coupled_rpm, _idle_rpm), _idle_rpm, _redline_rpm)
 			_gear_shift_timer = 0.24
@@ -2063,7 +2071,7 @@ func _update_drivetrain(delta: float) -> void:
 				_vehicle_audio.play_shift(false, clampf(absf(throttle_input), 0.2, 1.0))
 		elif _desired_automatic_gear < _current_gear and absf(_forward_speed) > 3.0:
 			_current_gear -= 1
-			ratio = _gear_ratios[_current_gear]
+			_selected_gear_ratio = _gear_ratios[_current_gear]
 			_coupled_rpm = _coupled_rpm_for_gear(_drivetrain_forward_speed, _current_gear)
 			_engine_rpm = clampf(maxf(_coupled_rpm, _idle_rpm), _idle_rpm, _redline_rpm)
 			_gear_shift_timer = 0.17
@@ -2081,9 +2089,9 @@ func _update_drivetrain(delta: float) -> void:
 			# Hold RPM at the target: if we're under, give full throttle;
 			# if we're at/over, cut torque to hover at target.
 			if _engine_rpm < _launch_control_target_rpm:
-				throttle_magnitude = 1.0
+				_throttle_magnitude = 1.0
 			else:
-				throttle_magnitude = 0.0
+				_throttle_magnitude = 0.0
 				launch_control_torque_cut = 0.15
 			# Small controlled slip keeps the car on the edge of traction.
 			_wheelspin_excess_speed = move_toward(_wheelspin_excess_speed, 3.0, 25.0 * delta)
@@ -2092,12 +2100,12 @@ func _update_drivetrain(delta: float) -> void:
 	elif _launch_control_active:
 		_launch_control_active = false
 
-	var throttle_magnitude := 0.0
+	_throttle_magnitude = 0.0
 	if _reverse_engaged:
-		throttle_magnitude = absf(minf(throttle_input, 0.0))
+		_throttle_magnitude = absf(minf(throttle_input, 0.0))
 	elif throttle_input > 0.03:
-		throttle_magnitude = throttle_input
-	var torque := _engine_torque_curve(_engine_rpm) * throttle_magnitude
+		_throttle_magnitude = throttle_input
+	var torque := _engine_torque_curve(_engine_rpm) * _throttle_magnitude
 	if boost_active and not _reverse_engaged:
 		torque *= 1.34
 	torque *= launch_control_torque_cut
@@ -2164,7 +2172,7 @@ func shift_gear_up() -> void:
 	if _gear_shift_cooldown > 0.0:
 		return
 	_current_gear += 1
-	ratio = _gear_ratios[_current_gear]
+	_selected_gear_ratio = _gear_ratios[_current_gear]
 	_coupled_rpm = _coupled_rpm_for_gear(_drivetrain_forward_speed, _current_gear)
 	_engine_rpm = clampf(maxf(_coupled_rpm, _idle_rpm), _idle_rpm, _redline_rpm)
 	_gear_shift_cooldown = _gear_shift_min_cooldown
@@ -2182,7 +2190,7 @@ func shift_gear_down() -> void:
 	if _gear_shift_cooldown > 0.0:
 		return
 	_current_gear -= 1
-	ratio = _gear_ratios[_current_gear]
+	_selected_gear_ratio = _gear_ratios[_current_gear]
 	var coupled := _coupled_rpm_for_gear(_drivetrain_forward_speed, _current_gear)
 	# Blip towards the lower gear's coupled RPM (rev-match).
 	_engine_rpm = clampf(maxf(coupled, _idle_rpm), _idle_rpm, _redline_rpm)
@@ -3125,7 +3133,7 @@ func toggle_manual_transmission() -> bool:
 	_manual_transmission = not _manual_transmission
 	if _manual_transmission:
 		_current_gear = 1
-		ratio = _gear_ratios[_current_gear]
+		_selected_gear_ratio = _gear_ratios[_current_gear]
 		_coupled_rpm = _coupled_rpm_for_gear(_drivetrain_forward_speed, _current_gear)
 		_engine_rpm = clampf(maxf(_coupled_rpm, _idle_rpm), _idle_rpm, _redline_rpm)
 	return _manual_transmission
