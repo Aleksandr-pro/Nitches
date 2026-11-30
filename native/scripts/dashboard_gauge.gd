@@ -36,8 +36,8 @@ func _ready() -> void:
     _unit_label = _make_label("км/ч", 14, Color(0.72, 0.86, 1.0))
     _gear_label = _make_label("N", 30, Color(1.0, 0.68, 0.18))
     _nitro_label = _make_label("N₂O 72%", 11, Color(0.45, 0.86, 1.0))
-	_abs_label = _make_label("ABS", 10, Color(0.55, 0.95, 0.68, 0.9))
-	_drift_label = _make_label("DRIFT 0°", 12, Color(1.0, 0.55, 0.08, 0.0))
+    _abs_label = _make_label("ABS", 10, Color(0.55, 0.95, 0.68, 0.9))
+    _drift_label = _make_label("DRIFT 0°", 12, Color(1.0, 0.55, 0.08, 0.0))
     _drift_label.visible = false
     _mode_label = _make_label("ARC", 11, Color(0.45, 0.86, 1.0))
     _mode_label.visible = false
@@ -181,7 +181,7 @@ func _layout_labels() -> void:
     _unit_label.size = Vector2(size.x * 0.40, size.y * 0.14)
     _nitro_label.position = centre + Vector2(-size.x * 0.28, size.y * 0.20)
     _nitro_label.size = Vector2(size.x * 0.56, size.y * 0.13)
-	_abs_label.position = centre + Vector2(-size.x * 0.36, size.y * 0.20)
+    _abs_label.position = centre + Vector2(-size.x * 0.36, size.y * 0.20)
     _abs_label.size = Vector2(size.x * 0.18, size.y * 0.13)
     _drift_label.position = centre + Vector2(size.x * 0.14, size.y * 0.18)
     _drift_label.size = Vector2(size.x * 0.32, size.y * 0.13)
