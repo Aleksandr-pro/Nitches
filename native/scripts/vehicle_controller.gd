@@ -161,10 +161,8 @@ var _airborne := false
 var _airspeed_ms := 0.0
 var _pitch_deg := 0.0
 var _bank_deg := 0.0
-var _yaw_deg := 0.0
 var _throttle := 0.0
 var _gear_down := true
-var _gear_t := 1.0                 # 1 = fully down, 0 = retracted
 var _lift_speed := 68.0
 var _rotate_speed := 74.0
 var _stall_speed := 52.0
@@ -352,7 +350,6 @@ func _apply_car_definition() -> void:
 	_airborne = false
 	_pitch_deg = 0.0
 	_bank_deg = 0.0
-	_yaw_deg = 0.0
 	_tank_ammo = int(car.get("ammo_capacity", 40))
 	_tank_reload_timer = float(car.get("reload_time_s", 6.0))
 	_turret_angle_deg = 0.0
@@ -3131,9 +3128,11 @@ func _apply_aircraft_flight(delta: float, throttle_input: float) -> void:
 	_throttle = clampf(throttle_input, -0.35, 1.0)
 	_airspeed_ms = linear_velocity.length()
 
-	var steer_input := Input.get_axis(&"steer_right", &"steer_left")
-	var pitch_input := Input.get_axis(&"tank_barrel_down", &"tank_barrel_up")
-	if Input.is_action_just_pressed(&"handbrake"):
+	# Guard every InputMap lookup: the headless smoke pass runs the controller
+	# without registering actions, and get_axis() on a missing action errors.
+	var steer_input := _safe_axis(&"steer_right", &"steer_left")
+	var pitch_input := _safe_axis(&"tank_barrel_down", &"tank_barrel_up")
+	if InputMap.has_action(&"handbrake") and Input.is_action_just_pressed(&"handbrake"):
 		_set_gear(not _gear_down)
 
 	# Ground roll: hold the nosewheel until the aircraft has flying speed.
@@ -3182,6 +3181,12 @@ func _apply_aircraft_flight(delta: float, throttle_input: float) -> void:
 	_apply_aircraft_surfaces(steer_input, pitch_input)
 
 
+func _safe_axis(negative_action: StringName, positive_action: StringName) -> float:
+	if not InputMap.has_action(negative_action) or not InputMap.has_action(positive_action):
+		return 0.0
+	return Input.get_axis(negative_action, positive_action)
+
+
 func _apply_aircraft_surfaces(steer: float, pitch: float) -> void:
 	var deflection := deg_to_rad(22.0)
 	if _aileron_l != null:
@@ -3201,7 +3206,7 @@ func _set_gear(down: bool) -> void:
 		return
 	_gear_down = down
 	var duration := float(_car_definition.get("gear_retract_time_s", 3.5))
-	if _gear_node == null:
+	if _gear_node == null or not is_inside_tree():
 		return
 	var tween := create_tween()
 	tween.tween_property(_gear_node, "position:y", 0.0 if down else -float(_car_definition.get("height_m", 12.5)) * 0.5, duration)

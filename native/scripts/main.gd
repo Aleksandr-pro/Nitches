@@ -3129,6 +3129,11 @@ func _run_smoke_checks() -> void:
 		for probe_id in NativeCarCatalog.car_ids():
 			drivetrain_probe.configure_car(probe_id)
 			var probe_car := NativeCarCatalog.get_car(probe_id)
+			# 0.3.37: the airliner has a single "gear" (direct fan drive) and
+			# the tank uses differential treads — the multi-gear automatic
+			# invariants below only make sense for wheeled cars.
+			if Array(probe_car.get("gear_ratios", [])).size() <= 1:
+				continue
 			var ratios: Array = probe_car.get("gear_ratios", [])
 			var last_gear := maxi(ratios.size() - 1, 0)
 			var gears_at_speed := {}
