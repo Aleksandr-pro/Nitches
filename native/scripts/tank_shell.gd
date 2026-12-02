@@ -7,7 +7,6 @@ extends RigidBody3D
 
 var damage := 600
 var lifetime_s := 8.0
-var gravity_scale := 1.0
 var _spawn_time := 0.0
 
 func _ready() -> void:
@@ -19,7 +18,9 @@ func _ready() -> void:
 	max_contacts_reported = 1
 	collision_layer = 4
 	collision_mask = 1 | 2
-	gravity_scale = gravity_scale
+	# RigidBody3D.gravity_scale is a built-in property; the shell keeps the
+	# engine default and the ballistic drop comes from the physics engine.
+	gravity_scale = 1.0
 	linear_damp = 0.02
 	angular_damp = 0.0
 	body_entered.connect(_on_body_entered)
