@@ -1,0 +1,67 @@
+Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
+Vulkan 1.4.354 - Forward Mobile - Using Device #0: Unknown - llvmpipe (LLVM 22.1.2, 256 bits)
+
+ERROR: Non-existing or invalid boot splash at 'res://assets/ui/boot_splash_richtown.jpg'. The only supported format is PNG. Loading default splash.
+   at: setup_boot_logo (main/main.cpp:3958)
+WARNING: FSR1 3D scaling is only available when using the Forward+ renderer.
+     at: viewport_set_scaling_3d_mode (servers/rendering/renderer_viewport.cpp:1028)
+[native-screenshots] mode enabled, output dir: /home/runner/work/Nitches/Nitches/screenshots/desert
+[native-build] world=desert profile Выбираем точку старта=0ms
+[native-build] world=desert profile Выбираем точку старта=0ms; Индексируем дороги каньона=10ms
+[native-build] world=desert profile Выбираем точку старта=0ms; Индексируем дороги каньона=10ms; Готовим физику мира=0ms
+[native-build] world=desert profile Выбираем точку старта=0ms; Индексируем дороги каньона=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms
+[native-build] world=desert profile Выбираем точку старта=0ms; Индексируем дороги каньона=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms; Формируем дюны и каньоны=2232ms
+[native-build] world=desert profile Выбираем точку старта=0ms; Индексируем дороги каньона=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms; Формируем дюны и каньоны=2232ms; Заполняем озеро оазиса=14ms
+[native-build] world=desert profile Выбираем точку старта=0ms; Индексируем дороги каньона=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms; Формируем дюны и каньоны=2232ms; Заполняем озеро оазиса=14ms; Прокладываем трассы и тропы=202ms
+[native-build] world=desert profile Выбираем точку старта=0ms; Индексируем дороги каньона=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms; Формируем дюны и каньоны=2232ms; Заполняем озеро оазиса=14ms; Прокладываем трассы и тропы=202ms; Строим городок и ранчо=1168ms
+[native-build] world=desert profile Выбираем точку старта=0ms; Индексируем дороги каньона=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms; Формируем дюны и каньоны=2232ms; Заполняем озеро оазиса=14ms; Прокладываем трассы и тропы=202ms; Строим городок и ранчо=1168ms; Наполняем пустыню деталями=751ms
+[native-build] world=desert profile Выбираем точку старта=0ms; Индексируем дороги каньона=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms; Формируем дюны и каньоны=2232ms; Заполняем озеро оазиса=14ms; Прокладываем трассы и тропы=202ms; Строим городок и ранчо=1168ms; Наполняем пустыню деталями=751ms; Ставим гоночные маркеры=21ms
+[native-build] world=desert profile Выбираем точку старта=0ms; Индексируем дороги каньона=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms; Формируем дюны и каньоны=2232ms; Заполняем озеро оазиса=14ms; Прокладываем трассы и тропы=202ms; Строим городок и ранчо=1168ms; Наполняем пустыню деталями=751ms; Ставим гоночные маркеры=21ms; Собираем модели пустыни=2ms
+[native-build] world=desert profile Выбираем точку старта=0ms; Индексируем дороги каньона=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms; Формируем дюны и каньоны=2232ms; Заполняем озеро оазиса=14ms; Прокладываем трассы и тропы=202ms; Строим городок и ранчо=1168ms; Наполняем пустыню деталями=751ms; Ставим гоночные маркеры=21ms; Собираем модели пустыни=2ms; Настраиваем отражения=0ms
+[native-build] world=desert profile Выбираем точку старта=0ms; Индексируем дороги каньона=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms; Формируем дюны и каньоны=2232ms; Заполняем озеро оазиса=14ms; Прокладываем трассы и тропы=202ms; Строим городок и ранчо=1168ms; Наполняем пустыню деталями=751ms; Ставим гоночные маркеры=21ms; Собираем модели пустыни=2ms; Настраиваем отражения=0ms; Закрываем границы котловины=0ms
+[native-build] world=desert profile Выбираем точку старта=0ms; Индексируем дороги каньона=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms; Формируем дюны и каньоны=2232ms; Заполняем озеро оазиса=14ms; Прокладываем трассы и тропы=202ms; Строим городок и ранчо=1168ms; Наполняем пустыню деталями=751ms; Ставим гоночные маркеры=21ms; Собираем модели пустыни=2ms; Настраиваем отражения=0ms; Закрываем границы котловины=0ms; Рисуем дальние месы=1ms
+[native-build] world=desert profile Выбираем точку старта=0ms; Индексируем дороги каньона=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms; Формируем дюны и каньоны=2232ms; Заполняем озеро оазиса=14ms; Прокладываем трассы и тропы=202ms; Строим городок и ранчо=1168ms; Наполняем пустыню деталями=751ms; Ставим гоночные маркеры=21ms; Собираем модели пустыни=2ms; Настраиваем отражения=0ms; Закрываем границы котловины=0ms; Рисуем дальние месы=1ms; Финализируем Пустынный каньон=27ms
+[native] World build stats (desert): { "terrainVertices": 251001.0, "roadEdges": 46.0, "roadSamples": 4867.0, "roadLengthKm": 55.4, "buildings": 86.0, "landmarks": 31.0, "structures": 768.0, "scatterInstances": 37440.0, "pools": 1.0, "trees": 400.0, "bushes": 12000.0, "palms": 250.0, "lamps": 161.0, "benches": 0.0 }
+[native] Traffic removed: player vehicle only
+WARNING: Nodes with non-equal opposite anchors will have their size overridden after _ready(). 
+If you want to set size, change the anchors or consider using set_deferred().
+     at: _set_size (scene/gui/control.cpp:1519)
+     GDScript backtrace (most recent call first):
+         [0] _build_static_cache (res://scripts/minimap.gd:133)
+         [1] set_world_data (res://scripts/minimap.gd:101)
+         [2] bind (res://scripts/minimap.gd:67)
+         [3] bind (res://scripts/hud.gd:97)
+         [4] _bootstrap_create_camera_and_systems (res://scripts/main.gd:340)
+         [5] _bootstrap_game_sync (res://scripts/main.gd:207)
+         [6] _ready (res://scripts/main.gd:195)
+[native] Nitches Horizon Godot alpha is ready
+[native-screenshots] adapter=llvmpipe (LLVM 22.1.2, 256 bits) vendor=Unknown
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/desert/01_spawn_gameplay.png (960x540) in 16.1s
+[native-screenshots] d02_town_main_street camera=(545.0, 38.0, 2078.0) target=(820.0, 37.01, 2032.0)
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/desert/d02_town_main_street.png (960x540) in 0.9s
+[native-screenshots] d03_quarry camera=(3040.0, 130.86, 800.0) target=(3290.0, 57.9175, 1100.0)
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/desert/d03_quarry.png (960x540) in 1.2s
+[native-screenshots] d04_oil_field_sunset camera=(3340.0, 36.115, 2240.0) target=(3585.0, 42.0, 2100.0)
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/desert/d04_oil_field_sunset.png (960x540) in 5.9s
+[native-screenshots] d05_salt_flat camera=(1620.0, 41.0, 2385.0) target=(2050.0, 37.0, 2280.0)
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/desert/d05_salt_flat.png (960x540) in 1.2s
+[native-screenshots] d06_canyon_arch camera=(762.0, 65.245, 678.0) target=(806.0, 58.56813, 726.0)
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/desert/d06_canyon_arch.png (960x540) in 1.6s
+[native-screenshots] d07_dunes_sunset camera=(1720.0, 55.88, 3040.0) target=(2040.0, 38.63, 3340.0)
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/desert/d07_dunes_sunset.png (960x540) in 3.1s
+[native-screenshots] d08_oasis camera=(3170.0, 36.975, 3370.0) target=(3390.0, 27.6, 3520.0)
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/desert/d08_oasis.png (960x540) in 1.8s
+[native-screenshots] d09_wind_farm camera=(840.0, 52.46, 2660.0) target=(1130.0, 74.055, 2870.0)
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/desert/d09_wind_farm.png (960x540) in 3.1s
+[native-screenshots] d10_tunnel_portal camera=(2668.0, 137.39, 712.0) target=(2745.0, 103.1925, 756.0)
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/desert/d10_tunnel_portal.png (960x540) in 2.3s
+[native-screenshots] d11_mesa_serpentine camera=(1480.0, 138.81, 920.0) target=(1760.0, 113.52, 640.0)
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/desert/d11_mesa_serpentine.png (960x540) in 1.2s
+[native-screenshots] d12_plane_wreck camera=(2928.0, 38.175, 1548.0) target=(2954.0, 35.17875, 1578.0)
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/desert/d12_plane_wreck.png (960x540) in 1.3s
+[native-screenshots] d13_basin_aerial camera=(2000.0, 732.0975, 150.0) target=(2000.0, 34.0, 2300.0)
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/desert/d13_basin_aerial.png (960x540) in 0.9s
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/desert/d14_menu_worlds.png (960x540) in 2.9s
+[native-screenshots] DONE saved=14/14 dir=/home/runner/work/Nitches/Nitches/screenshots/desert
+WARNING: 7 RIDs of type "Texture" were leaked.
+   at: finalize (servers/rendering/rendering_device.cpp:8900)

@@ -1,0 +1,106 @@
+Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
+Vulkan 1.4.354 - Forward Mobile - Using Device #0: Unknown - llvmpipe (LLVM 22.1.2, 256 bits)
+
+ERROR: Non-existing or invalid boot splash at 'res://assets/ui/boot_splash_richtown.jpg'. The only supported format is PNG. Loading default splash.
+   at: setup_boot_logo (main/main.cpp:3958)
+WARNING: FSR1 3D scaling is only available when using the Forward+ renderer.
+     at: viewport_set_scaling_3d_mode (servers/rendering/renderer_viewport.cpp:1028)
+[native-screenshots] mode enabled, output dir: /home/runner/work/Nitches/Nitches/screenshots/forest
+[native-build] world=greenforest profile Выбираем точку старта=0ms
+[native-build] world=greenforest profile Выбираем точку старта=0ms; Индексируем лесные дороги=10ms
+[native-build] world=greenforest profile Выбираем точку старта=0ms; Индексируем лесные дороги=10ms; Готовим физику мира=0ms
+[native-build] world=greenforest profile Выбираем точку старта=0ms; Индексируем лесные дороги=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms
+[native-build] world=greenforest profile Выбираем точку старта=0ms; Индексируем лесные дороги=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms; Формируем холмы и долины=2853ms
+[native-build] world=greenforest profile Выбираем точку старта=0ms; Индексируем лесные дороги=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms; Формируем холмы и долины=2853ms; Заполняем озеро и реку=16ms
+[native-build] world=greenforest profile Выбираем точку старта=0ms; Индексируем лесные дороги=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms; Формируем холмы и долины=2853ms; Заполняем озеро и реку=16ms; Прокладываем дороги и мосты=338ms
+WARNING: Native texture is missing: res://assets/textures/cafe_linen_normal.jpg
+     at: push_warning (core/variant/variant_utility.cpp:1033)
+     GDScript backtrace (most recent call first):
+         [0] _texture (res://scripts/world_builder.gd:2147)
+         [1] _material (res://scripts/world_builder.gd:2180)
+         [2] _dz_material (res://scripts/world_builder.gd:13674)
+         [3] _dz_flush_merge (res://scripts/world_builder.gd:13833)
+         [4] _build_desert_structures (res://scripts/world_builder.gd:14041)
+         [5] build_world_step (res://scripts/world_builder.gd:327)
+         [6] build_world (res://scripts/world_builder.gd:261)
+         [7] _bootstrap_game_sync (res://scripts/main.gd:204)
+         [8] _ready (res://scripts/main.gd:195)
+WARNING: Native texture is missing: res://assets/textures/brushed_metal.jpg
+     at: push_warning (core/variant/variant_utility.cpp:1033)
+     GDScript backtrace (most recent call first):
+         [0] _texture (res://scripts/world_builder.gd:2147)
+         [1] _material (res://scripts/world_builder.gd:2179)
+         [2] _dz_material (res://scripts/world_builder.gd:13670)
+         [3] _dz_flush_merge (res://scripts/world_builder.gd:13833)
+         [4] _build_desert_structures (res://scripts/world_builder.gd:14041)
+         [5] build_world_step (res://scripts/world_builder.gd:327)
+         [6] build_world (res://scripts/world_builder.gd:261)
+         [7] _bootstrap_game_sync (res://scripts/main.gd:204)
+         [8] _ready (res://scripts/main.gd:195)
+WARNING: Native texture is missing: res://assets/textures/brushed_metal_normal.jpg
+     at: push_warning (core/variant/variant_utility.cpp:1033)
+     GDScript backtrace (most recent call first):
+         [0] _texture (res://scripts/world_builder.gd:2147)
+         [1] _material (res://scripts/world_builder.gd:2180)
+         [2] _dz_material (res://scripts/world_builder.gd:13670)
+         [3] _dz_flush_merge (res://scripts/world_builder.gd:13833)
+         [4] _build_desert_structures (res://scripts/world_builder.gd:14041)
+         [5] build_world_step (res://scripts/world_builder.gd:327)
+         [6] build_world (res://scripts/world_builder.gd:261)
+         [7] _bootstrap_game_sync (res://scripts/main.gd:204)
+         [8] _ready (res://scripts/main.gd:195)
+[native-build] world=greenforest profile Выбираем точку старта=0ms; Индексируем лесные дороги=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms; Формируем холмы и долины=2853ms; Заполняем озеро и реку=16ms; Прокладываем дороги и мосты=338ms; Строим посёлок, ферму и лесопилку=901ms
+[native-build] world=greenforest profile Выбираем точку старта=0ms; Индексируем лесные дороги=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms; Формируем холмы и долины=2853ms; Заполняем озеро и реку=16ms; Прокладываем дороги и мосты=338ms; Строим посёлок, ферму и лесопилку=901ms; Высаживаем лес: деревья=684ms
+[native-build] world=greenforest profile Выбираем точку старта=0ms; Индексируем лесные дороги=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms; Формируем холмы и долины=2853ms; Заполняем озеро и реку=16ms; Прокладываем дороги и мосты=338ms; Строим посёлок, ферму и лесопилку=901ms; Высаживаем лес: деревья=684ms; Высаживаем лес: подлесок=410ms
+[native-build] world=greenforest profile Выбираем точку старта=0ms; Индексируем лесные дороги=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms; Формируем холмы и долины=2853ms; Заполняем озеро и реку=16ms; Прокладываем дороги и мосты=338ms; Строим посёлок, ферму и лесопилку=901ms; Высаживаем лес: деревья=684ms; Высаживаем лес: подлесок=410ms; Высаживаем лес: камни и поля=283ms
+[native-build] world=greenforest profile Выбираем точку старта=0ms; Индексируем лесные дороги=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms; Формируем холмы и долины=2853ms; Заполняем озеро и реку=16ms; Прокладываем дороги и мосты=338ms; Строим посёлок, ферму и лесопилку=901ms; Высаживаем лес: деревья=684ms; Высаживаем лес: подлесок=410ms; Высаживаем лес: камни и поля=283ms; Добавляем оленей, птиц и дым=156ms
+[native-build] world=greenforest profile Выбираем точку старта=0ms; Индексируем лесные дороги=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms; Формируем холмы и долины=2853ms; Заполняем озеро и реку=16ms; Прокладываем дороги и мосты=338ms; Строим посёлок, ферму и лесопилку=901ms; Высаживаем лес: деревья=684ms; Высаживаем лес: подлесок=410ms; Высаживаем лес: камни и поля=283ms; Добавляем оленей, птиц и дым=156ms; Ставим гоночные маркеры=23ms
+[native-build] world=greenforest profile Выбираем точку старта=0ms; Индексируем лесные дороги=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms; Формируем холмы и долины=2853ms; Заполняем озеро и реку=16ms; Прокладываем дороги и мосты=338ms; Строим посёлок, ферму и лесопилку=901ms; Высаживаем лес: деревья=684ms; Высаживаем лес: подлесок=410ms; Высаживаем лес: камни и поля=283ms; Добавляем оленей, птиц и дым=156ms; Ставим гоночные маркеры=23ms; Собираем модели леса=0ms
+[native-build] world=greenforest profile Выбираем точку старта=0ms; Индексируем лесные дороги=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms; Формируем холмы и долины=2853ms; Заполняем озеро и реку=16ms; Прокладываем дороги и мосты=338ms; Строим посёлок, ферму и лесопилку=901ms; Высаживаем лес: деревья=684ms; Высаживаем лес: подлесок=410ms; Высаживаем лес: камни и поля=283ms; Добавляем оленей, птиц и дым=156ms; Ставим гоночные маркеры=23ms; Собираем модели леса=0ms; Настраиваем отражения=0ms
+[native-build] world=greenforest profile Выбираем точку старта=0ms; Индексируем лесные дороги=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms; Формируем холмы и долины=2853ms; Заполняем озеро и реку=16ms; Прокладываем дороги и мосты=338ms; Строим посёлок, ферму и лесопилку=901ms; Высаживаем лес: деревья=684ms; Высаживаем лес: подлесок=410ms; Высаживаем лес: камни и поля=283ms; Добавляем оленей, птиц и дым=156ms; Ставим гоночные маркеры=23ms; Собираем модели леса=0ms; Настраиваем отражения=0ms; Закрываем границы леса=0ms
+[native-build] world=greenforest profile Выбираем точку старта=0ms; Индексируем лесные дороги=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms; Формируем холмы и долины=2853ms; Заполняем озеро и реку=16ms; Прокладываем дороги и мосты=338ms; Строим посёлок, ферму и лесопилку=901ms; Высаживаем лес: деревья=684ms; Высаживаем лес: подлесок=410ms; Высаживаем лес: камни и поля=283ms; Добавляем оленей, птиц и дым=156ms; Ставим гоночные маркеры=23ms; Собираем модели леса=0ms; Настраиваем отражения=0ms; Закрываем границы леса=0ms; Рисуем дальние хребты=16ms
+[native-build] world=greenforest profile Выбираем точку старта=0ms; Индексируем лесные дороги=10ms; Готовим физику мира=0ms; Настраиваем небо и освещение=4ms; Формируем холмы и долины=2853ms; Заполняем озеро и реку=16ms; Прокладываем дороги и мосты=338ms; Строим посёлок, ферму и лесопилку=901ms; Высаживаем лес: деревья=684ms; Высаживаем лес: подлесок=410ms; Высаживаем лес: камни и поля=283ms; Добавляем оленей, птиц и дым=156ms; Ставим гоночные маркеры=23ms; Собираем модели леса=0ms; Настраиваем отражения=0ms; Закрываем границы леса=0ms; Рисуем дальние хребты=16ms; Финализируем Зелёный лес=23ms
+[native] World build stats (greenforest): { "terrainVertices": 251001.0, "roadEdges": 41.0, "roadSamples": 4763.0, "roadLengthKm": 54.7, "buildings": 40.0, "landmarks": 25.0, "structures": 435.0, "scatterInstances": 122035.0, "pools": 1.0, "trees": 38003.0, "bushes": 18000.0, "palms": 0.0, "lamps": 168.0, "benches": 0.0 }
+[native] Traffic removed: player vehicle only
+WARNING: Nodes with non-equal opposite anchors will have their size overridden after _ready(). 
+If you want to set size, change the anchors or consider using set_deferred().
+     at: _set_size (scene/gui/control.cpp:1519)
+     GDScript backtrace (most recent call first):
+         [0] _build_static_cache (res://scripts/minimap.gd:133)
+         [1] set_world_data (res://scripts/minimap.gd:101)
+         [2] bind (res://scripts/minimap.gd:67)
+         [3] bind (res://scripts/hud.gd:97)
+         [4] _bootstrap_create_camera_and_systems (res://scripts/main.gd:340)
+         [5] _bootstrap_game_sync (res://scripts/main.gd:207)
+         [6] _ready (res://scripts/main.gd:195)
+[native] Nitches Horizon Godot alpha is ready
+[native-screenshots] adapter=llvmpipe (LLVM 22.1.2, 256 bits) vendor=Unknown
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/forest/01_spawn_gameplay.png (960x540) in 4.2s
+[native-screenshots] f02_village_main camera=(3450.0, 40.545, 1980.0) target=(3620.0, 34.38875, 2150.0)
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/forest/f02_village_main.png (960x540) in 2.1s
+[native-screenshots] f03_lake_dam camera=(2870.0, 43.85688, 2050.0) target=(3120.0, 25.505, 2380.0)
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/forest/f03_lake_dam.png (960x540) in 2.9s
+[native-screenshots] f04_dark_forest camera=(430.0, 42.23625, 1900.0) target=(560.0, 36.825, 2100.0)
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/forest/f04_dark_forest.png (960x540) in 3.6s
+[native-screenshots] f05_meadow_straight camera=(1750.0, 46.77, 2300.0) target=(2000.0, 40.415, 2500.0)
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/forest/f05_meadow_straight.png (960x540) in 1.2s
+[native-screenshots] f06_serpentine camera=(1250.0, 255.0988, 1050.0) target=(1650.0, 227.2625, 650.0)
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/forest/f06_serpentine.png (960x540) in 2.2s
+[native-screenshots] f07_summit_view_sunset camera=(1760.0, 305.165, 420.0) target=(2400.0, 55.01, 1400.0)
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/forest/f07_summit_view_sunset.png (960x540) in 3.3s
+[native-screenshots] f08_waterfall camera=(3300.0, 255.355, 560.0) target=(3385.0, 262.6097, 655.0)
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/forest/f08_waterfall.png (960x540) in 4.1s
+[native-screenshots] f09_farm_fields camera=(1820.0, 47.03, 3120.0) target=(2150.0, 32.8825, 3400.0)
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/forest/f09_farm_fields.png (960x540) in 2.6s
+[native-screenshots] f10_sawmill camera=(760.0, 46.17, 3360.0) target=(940.0, 36.09, 3520.0)
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/forest/f10_sawmill.png (960x540) in 1.9s
+[native-screenshots] f11_swamp_causeway camera=(850.0, 33.96, 2750.0) target=(1050.0, 19.92625, 2980.0)
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/forest/f11_swamp_causeway.png (960x540) in 3.9s
+[native-screenshots] f12_cliff_gorge_bridge camera=(3400.0, 282.33, 350.0) target=(3550.0, 254.76, 560.0)
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/forest/f12_cliff_gorge_bridge.png (960x540) in 2.1s
+[native-screenshots] f13_forest_aerial camera=(2000.0, 839.6475, 150.0) target=(2000.0, 14.1, 2300.0)
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/forest/f13_forest_aerial.png (960x540) in 1.0s
+[native-screenshots] SAVED /home/runner/work/Nitches/Nitches/screenshots/forest/f14_menu_worlds.png (960x540) in 7.0s
+[native-screenshots] DONE saved=14/14 dir=/home/runner/work/Nitches/Nitches/screenshots/forest
+WARNING: 7 RIDs of type "Texture" were leaked.
+   at: finalize (servers/rendering/rendering_device.cpp:8900)
