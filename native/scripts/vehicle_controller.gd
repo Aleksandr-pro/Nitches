@@ -722,6 +722,7 @@ func _load_car_model() -> bool:
 		_gear_node = model.find_child("LandingGear", true, false) as Node3D
 		if _aileron_l == null or _elevator_l == null or _gear_node == null:
 			push_warning("Airliner model missing control-surface nodes; flight surfaces will not animate")
+	_model_loaded = true
 	return true
 
 
@@ -761,8 +762,6 @@ func _collect_nodes_by_keyword(node: Node, keywords: Array[String], found: Array
 		_collect_nodes_by_keyword(child, keywords, found)
 		if found.size() > 0:
 			return
-	_model_loaded = true
-	return true
 
 
 func _count_mesh_instances(node: Node) -> int:

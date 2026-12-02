@@ -17,6 +17,7 @@ var _accent := Color(0.1, 0.7, 1.0)
 var _charge_ratio := 1.0
 var _drag_index := NO_DRAG
 var _label: Label
+var _label_text := ""
 
 
 func _ready() -> void:
@@ -44,6 +45,19 @@ func configure(action_name: String, kind: String, accent: Color) -> void:
         _label.text = "N₂O" if kind == "nitro" else ""
     _layout_label()
     queue_redraw()
+
+
+## 0.3.37: round buttons are Controls, not Buttons — Control has no `text`
+## property, so hud.gd assigning `.text` raised "Invalid assignment of property
+## or key 'text'".  Expose an explicit label API.
+var text: String:
+    get:
+        return _label_text
+    set(value):
+        _label_text = value
+        if _label != null:
+            _label.text = value
+            _layout_label()
 
 
 func set_charge_ratio(value: float) -> void:

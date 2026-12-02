@@ -18,6 +18,7 @@ var _launch_control_active := false
 var _tank_mode := false
 var _tank_ammo := 0
 var _tank_reloading := false
+var _tank_reload_timer := 0.0
 var _speed_label: Label
 var _unit_label: Label
 var _gear_label: Label
@@ -61,7 +62,7 @@ func _make_label(text: String, font_size: int, color: Color) -> Label:
     return label
 
 
-func set_values(speed_kmh: float, gear: String, rpm_ratio: float, nitro_ratio: float, manual_transmission: bool = false, handling_preset: String = "arcade", launch_control_armed: bool = false, launch_control_active: bool = false, tank_mode: bool = false, tank_ammo: int = 0, tank_reloading: bool = false) -> void:
+func set_values(speed_kmh: float, gear: String, rpm_ratio: float, nitro_ratio: float, manual_transmission: bool = false, handling_preset: String = "arcade", launch_control_armed: bool = false, launch_control_active: bool = false, tank_mode: bool = false, tank_ammo: int = 0, tank_reloading: bool = false, tank_reload_timer: float = 0.0) -> void:
     _speed_kmh = maxf(speed_kmh, 0.0)
     _gear = gear
     _rpm_ratio = clampf(rpm_ratio, 0.0, 1.0)
@@ -73,6 +74,7 @@ func set_values(speed_kmh: float, gear: String, rpm_ratio: float, nitro_ratio: f
     _tank_mode = tank_mode
     _tank_ammo = tank_ammo
     _tank_reloading = tank_reloading
+    _tank_reload_timer = maxf(tank_reload_timer, 0.0)
     if _speed_label != null:
         _speed_label.text = str(int(round(_speed_kmh)))
     if _gear_label != null:

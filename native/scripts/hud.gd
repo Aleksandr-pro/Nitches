@@ -619,6 +619,7 @@ func update_from_vehicle(slow_update: bool = false) -> void:
         _vehicle.get_tank_mode(),
         _vehicle.get_tank_ammo(),
         _vehicle.is_tank_reloading(),
+        _vehicle.get_tank_reload_timer(),
     )
     _gauge.set_drift_angle(_vehicle.get_drift_angle_degrees() if _vehicle.is_drifting() else 0.0)
     _nitro_button.set_charge_ratio(nitro_ratio)
