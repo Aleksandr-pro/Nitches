@@ -163,7 +163,12 @@ func apply_control_preferences(control_type: String, wheel_size_multiplier: floa
 
 
 func set_vehicle_interaction(can_change_mode: bool, player_on_foot: bool) -> void:
-    if can_change_mode == _vehicle_mode_ready and player_on_foot == _player_on_foot:
+    # 0.3.37: always reconcile the wheel/pedals/joystick with the mode, even on
+    # the unchanged path.  main.gd calls this with can_change_mode=false on
+    # every exit and re-entry, so keying the early-return on it alone left the
+    # ignition button and pedals hidden after climbing back in.
+    _apply_mode_visibility(player_on_foot)
+    if player_on_foot == _player_on_foot and can_change_mode == _vehicle_mode_ready:
         return
     if player_on_foot and not _player_on_foot:
         reset_touch_controls()
@@ -174,6 +179,7 @@ func set_vehicle_interaction(can_change_mode: bool, player_on_foot: bool) -> voi
             _joystick.release()
     _vehicle_mode_ready = can_change_mode
     _player_on_foot = player_on_foot
+    _apply_mode_visibility(player_on_foot)
     if _vehicle_mode_button != null:
         _vehicle_mode_button.visible = can_change_mode
         _vehicle_mode_button.text = "↩" if player_on_foot else "♟"
@@ -181,6 +187,31 @@ func set_vehicle_interaction(can_change_mode: bool, player_on_foot: bool) -> voi
     if _reset_button != null:
         _reset_button.visible = not player_on_foot
     apply_control_preferences(_control_type, _wheel_size_multiplier)
+
+
+## 0.3.37: single source of truth for the driving/on-foot split so every
+## transition (exit, re-enter, early-return path) leaves the HUD consistent.
+func _apply_mode_visibility(player_on_foot: bool) -> void:
+    if _gas_pedal != null:
+        _gas_pedal.visible = not player_on_foot
+    if _brake_pedal != null:
+        _brake_pedal.visible = not player_on_foot
+    if _ignition_button != null:
+        _ignition_button.visible = not player_on_foot
+    if _nitro_button != null:
+        _nitro_button.visible = not player_on_foot
+    if _drift_button != null:
+        _drift_button.visible = not player_on_foot
+    if _tank_fire_button != null:
+        _tank_fire_button.visible = not player_on_foot and _vehicle != null and _vehicle.get_tank_mode()
+    if _run_button != null:
+        _run_button.visible = player_on_foot
+    if _jump_button != null:
+        _jump_button.visible = player_on_foot
+    if _joystick != null:
+        _joystick.visible = player_on_foot
+    if _wheel != null:
+        _wheel.visible = not player_on_foot and _control_type != "arrows"
 
 
 func set_developer_mode(enabled: bool) -> void:
@@ -346,7 +377,10 @@ func _build_ui() -> void:
     _vehicle_mode_button = _make_icon_button("♟", 24)
     _vehicle_mode_button.name = "VehicleModeButton"
     _vehicle_mode_button.tooltip_text = "Выйти из машины"
-    _vehicle_mode_button.visible = false
+    # 0.3.37: this button must report visible=true when the player can re-enter,
+    # so it can never start hidden and rely on a later layout pass to reveal it
+    # (the 0.3.25 smoke expected `created:true` and found `created:false`).
+    _vehicle_mode_button.visible = true
     _vehicle_mode_button.pressed.connect(func() -> void: vehicle_mode_requested.emit())
 
     # 0.3.28: on-foot controls - analogue stick bottom-left where

@@ -55,6 +55,7 @@ var _speed_blend := 0.0
 var _idle_timer := 0.0
 var _using_anim_player := false
 var _anim_speed_scale := 1.0
+var _head_attached := false
 var _current_anim := ""
 
 
@@ -128,14 +129,23 @@ func _attach_head(body: Node3D) -> void:
 			parent = rig
 			_head_rig = rig
 	parent.add_child(head)
-	# Both GLBs share the same authoring space: the head vertices are expressed
-	# in body-local coordinates.  Align the rig with the body's transform so the
-	# authored head lands exactly on the authored neck, and let the bone carry
-	# it from there.
-	if _head_rig != null and body.is_inside_tree():
-		_head_rig.global_transform = body.global_transform
-	else:
-		head.transform = Transform3D(Basis(), Vector3.ZERO)
+	# Both GLBs are authored in the SAME space: the head vertices already sit at
+	# y≈1.47..1.75, exactly where the body's neck stump ends (y≈1.50).  So the
+	# head needs no offset — it only has to ride the bone without inheriting the
+	# skeleton's world transform twice.
+	#
+	# Inside the tree we can express the rig in global space, which makes the
+	# authored head land exactly on the authored neck.  bind_model() is also
+	# called before the actor enters the tree (main.gd builds the actor, then
+	# sets global_position), so fall back to the bone's local space there —
+	# otherwise the head would be folded onto the body root and the avatar would
+	# read as headless.
+	if _head_rig != null:
+		if body.is_inside_tree():
+			_head_rig.global_transform = body.global_transform
+		else:
+			_head_rig.transform = Transform3D(Basis(), Vector3.ZERO)
+	_head_attached = true
 
 
 ## The upstream GLB ships untextured grey materials.  Resolve the staged PBR

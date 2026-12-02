@@ -7,6 +7,10 @@ extends Control
 ## orange while held.
 
 signal pressed_changed(action_name: String, pressed: bool)
+## 0.3.37: hud.gd connects `.pressed` on this Control exactly like on a Button
+## (the shot button).  Control has no such signal, which raised
+## "Invalid access to property or key 'pressed'".  Emit a tap-style signal.
+signal pressed
 
 const NO_DRAG := -2
 const MOUSE_DRAG := -1
@@ -117,6 +121,7 @@ func _end(index: int) -> void:
         return
     _drag_index = NO_DRAG
     pressed_changed.emit(_action_name, false)
+    pressed.emit()
     accept_event()
     queue_redraw()
 
