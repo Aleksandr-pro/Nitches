@@ -3331,6 +3331,12 @@ func _run_smoke_checks() -> void:
 	return_spot.y = _world.height_at(return_spot.x, return_spot.z)
 	_player_character.global_position = return_spot
 	var near_enter_allowed := _can_enter_vehicle()
+	# 0.3.37: the avatar must be a whole person, not a headless body or a head
+	# floating a metre above the neck (both were real regressions).
+	var head_seat: Dictionary = locomotion_state.get("head_seat", {})
+	var head_seated := bool(locomotion_state.get("has_head", false)) and bool(head_seat.get("ok", false))
+	if not head_seated:
+		failures.append("0.3.37 player head is not seated on the neck: has_head=%s seat=%s" % [str(locomotion_state.get("has_head", false)), str(head_seat)])
 	if not on_foot_controls_shown or walk_distance < 4.0 or not bool(locomotion_state.get("has_limbs", false)) or float(locomotion_state.get("move_weight", 0.0)) < 0.5 or not far_enter_rejected or not near_enter_allowed:
 		failures.append("0.3.28 free on-foot locomotion failed: controls_shown=%s moved=%.2f limbs=%s move_weight=%s far_rejected=%s near_allowed=%s" % [str(on_foot_controls_shown), walk_distance, str(locomotion_state.get("has_limbs", false)), str(locomotion_state.get("move_weight", 0.0)), str(far_enter_rejected), str(near_enter_allowed)])
 	var vehicle_reentered := _enter_vehicle(false)

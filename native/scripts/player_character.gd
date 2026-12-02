@@ -56,6 +56,7 @@ var _idle_timer := 0.0
 var _using_anim_player := false
 var _anim_speed_scale := 1.0
 var _head_attached := false
+var _head_bone_idx := -1
 var _current_anim := ""
 
 
@@ -118,6 +119,7 @@ func _attach_head(body: Node3D) -> void:
 		if bone_idx < 0:
 			bone_idx = _skeleton.find_bone(HEAD_BONE_NAME_ALT)
 		if bone_idx >= 0:
+			_head_bone_idx = bone_idx
 			var attach := BoneAttachment3D.new()
 			attach.name = "HeadAttach"
 			_skeleton.add_child(attach)
@@ -130,21 +132,20 @@ func _attach_head(body: Node3D) -> void:
 			_head_rig = rig
 	parent.add_child(head)
 	# Both GLBs are authored in the SAME space: the head vertices already sit at
-	# y≈1.47..1.75, exactly where the body's neck stump ends (y≈1.50).  So the
-	# head needs no offset — it only has to ride the bone without inheriting the
-	# skeleton's world transform twice.
+	# y≈1.47..1.75, exactly where the body's neck stump ends (y≈1.50), so the
+	# head itself needs no offset — only the bone's rest transform has to go.
 	#
-	# Inside the tree we can express the rig in global space, which makes the
-	# authored head land exactly on the authored neck.  bind_model() is also
-	# called before the actor enters the tree (main.gd builds the actor, then
-	# sets global_position), so fall back to the bone's local space there —
-	# otherwise the head would be folded onto the body root and the avatar would
-	# read as headless.
+	# The Head bone's rest origin sits at y=1.534, so a BoneAttachment3D parent
+	# adds that offset to geometry that is ALREADY authored at y=1.47..1.75.
+	# Putting the rig at identity therefore lifts the face ~1.53 m above the
+	# neck (verified against the GLB: the head would span y=3.00..3.28).  We
+	# cancel the bone's rest transform instead, which lands the authored head
+	# exactly on the authored neck and still follows the bone once animated.
 	if _head_rig != null:
-		if body.is_inside_tree():
-			_head_rig.global_transform = body.global_transform
-		else:
-			_head_rig.transform = Transform3D(Basis(), Vector3.ZERO)
+		var rest_inverse := Transform3D(Basis(), Vector3.ZERO)
+		if _skeleton != null and _head_bone_idx >= 0:
+			rest_inverse = _skeleton.get_bone_global_rest(_head_bone_idx).affine_inverse()
+		_head_rig.transform = rest_inverse
 	_head_attached = true
 
 
@@ -236,6 +237,16 @@ func _make_skin(albedo_file: String, normal_file: String, rough_file: String, ro
 		mat.normal_enabled = true
 		mat.normal_texture = normal
 		mat.normal_scale = 0.85
+	# The staged micro-detail (pores, stubble, skin creases) only survives if the
+	# per-pixel roughness map reaches the shader: without it the skin reads as a
+	# uniform waxy surface, which is exactly the "clay" look we were told to kill.
+	var rough_map := _texture(rough_file)
+	if rough_map != null:
+		# The staged vit_*_rough maps are plain 8-bit greyscale (verified:
+		# R==G==B, mean 142-150), so the red channel carries the value.
+		mat.roughness_texture = rough_map
+		mat.roughness_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_RED
+	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	# Godot 4 has no cheap runtime SSS; rim + slight translucency reads closer
 	# to skin than a flat Principled surface at gameplay distance.
 	mat.rim_enabled = true
@@ -326,6 +337,37 @@ func has_limb_hierarchy() -> bool:
 	)
 
 
+## True when the head mesh actually sits on the neck.  The seat is expressed by
+## the head rig cancelling the Head bone's rest transform, so we check the
+## resulting world-space head height against the body's authored neck line
+## (neck stump y≈1.50, crown y≈1.75).  A head that flies above the neck or sinks
+## into the chest fails here, which is what the CI smoke asserts.
+func head_seat_state() -> Dictionary:
+	var state := {"attached": _head_attached, "height": 0.0, "ok": false}
+	if _head_rig == null or not is_instance_valid(_head_rig):
+		return state
+	var meshes: Array[MeshInstance3D] = []
+	_collect_meshes(_head_rig, meshes)
+	if meshes.is_empty():
+		return state
+	var lowest := INF
+	var highest := -INF
+	for visual in meshes:
+		if visual.mesh == null:
+			continue
+		var box := visual.global_transform * visual.mesh.get_aabb()
+		lowest = minf(lowest, box.position.y)
+		highest = maxf(highest, box.end.y)
+	if lowest == INF:
+		return state
+	# Express the span relative to the actor root, which is authored at the feet.
+	var root_y := global_position.y
+	state["low"] = lowest - root_y
+	state["height"] = highest - root_y
+	state["ok"] = lowest - root_y > 1.20 and highest - root_y < 2.05 and highest > lowest
+	return state
+
+
 func get_locomotion_state() -> Dictionary:
 	return {
 		"phase": _phase,
@@ -335,6 +377,7 @@ func get_locomotion_state() -> Dictionary:
 		"using_animation": _using_anim_player,
 		"animation": _current_anim,
 		"has_head": _head_rig != null or _model != null and _model.find_child("VitruvianHead", true, false) != null,
+		"head_seat": head_seat_state(),
 	}
 
 
