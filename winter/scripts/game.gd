@@ -391,7 +391,8 @@ func _run_smoke() -> void:
 		_smoke_failures.append("touch controller is missing")
 	else:
 		var touch_state := _touch.get_input_state()
-		for key in ["throttle", "brake", "steer", "handbrake", "drift_mode"]:
+		var keys: Array[String] = ["throttle", "brake", "steer", "handbrake", "drift_mode"]
+		for key in keys:
 			if not touch_state.has(key):
 				_smoke_failures.append("touch controller does not publish '%s'" % key)
 
@@ -399,10 +400,12 @@ func _run_smoke() -> void:
 	print("[wrs2-smoke] stage ", _smoke_stage)
 	# 2. Surface zones must be distinct, and at least one of each must exist.
 	var surfaces := {}
-	for z in [-200.0, 600.0, 1200.0, 1800.0, 2300.0]:
+	var probe_zs: Array[float] = [-200.0, 600.0, 1200.0, 1800.0, 2300.0]
+	for z in probe_zs:
 		var point := Vector3(WRS2World.road_center_x(z), WRS2World.road_height(z), z)
 		surfaces[String(_world.surface_at(point))] = true
-	for required in ["asphalt", "snow", "slush", "ice"]:
+	var required_surfaces: Array[String] = ["asphalt", "snow", "slush", "ice"]
+	for required in required_surfaces:
 		if not surfaces.has(required):
 			_smoke_failures.append("road never uses the '%s' surface" % required)
 

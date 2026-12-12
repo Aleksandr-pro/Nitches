@@ -691,7 +691,8 @@ func _build_road_markings() -> void:
 		root.add_child(inst)
 
 	# --- solid edge lines at the lane boundary --------------------------
-	for side in [-1.0, 1.0]:
+	var sides: Array[float] = [-1.0, 1.0]
+	for side in sides:
 		var edge := _make_marking_strip(side * (ROAD_HALF_WIDTH - 0.22), 0.12, 0.0, 0.0)
 		if edge != null:
 			var inst := MeshInstance3D.new()
@@ -773,10 +774,11 @@ func _build_roadside_furniture() -> void:
 		var y := road_height(z)
 		var dx := road_center_dx(z)
 		var normal := Vector2(1.0, -dx).normalized()
-		for side in [-1.0, 1.0]:
+		var post_sides: Array[float] = [-1.0, 1.0]
+		for side in post_sides:
 			if index >= total:
 				break
-			var offset := side * (ROAD_HALF_WIDTH + SHOULDER_WIDTH * 0.55)
+			var offset: float = side * (ROAD_HALF_WIDTH + SHOULDER_WIDTH * 0.55)
 			# Posts sit on the ploughed bank, whose lift we already model.
 			var bank_lift := 0.34 + (absf(offset) - ROAD_HALF_WIDTH) * 0.16
 			var position := Vector3(
