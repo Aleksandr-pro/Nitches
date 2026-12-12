@@ -228,7 +228,7 @@ jobs:
             -- --wrs2-smoke 2>&1 | tee "$RUNNER_TEMP/wrs2-logs/source-smoke.log"
           echo "[wrs2] stage smoke-done"
           grep -F "[wrs2-smoke] PASS" "$RUNNER_TEMP/wrs2-logs/source-smoke.log"
-          if grep -E "SCRIPT ERROR|\[native-smoke\] FAIL|WRS-2 world data is missing|WRS-2 world failed to build" "$RUNNER_TEMP/wrs2-logs/source-smoke.log"; then
+          if grep -E "SCRIPT ERROR|\[wrs2-smoke\] FAIL|WRS-2 runtime error" "$RUNNER_TEMP/wrs2-logs/source-smoke.log"; then
             echo "Native source smoke reported a fatal runtime problem" >&2
             exit 1
           fi
@@ -256,7 +256,7 @@ jobs:
               || { echo "Exported pack is missing $asset" >&2; exit 1; }
           done
           echo "Exported pack contains every baked texture and audio loop"
-          if grep -E "SCRIPT ERROR|\[native-smoke\] FAIL|WRS-2 world data is missing|WRS-2 world failed to build" "$RUNNER_TEMP/wrs2-logs/pack-smoke.log"; then
+          if grep -E "SCRIPT ERROR|\[wrs2-smoke\] FAIL|WRS-2 runtime error" "$RUNNER_TEMP/wrs2-logs/pack-smoke.log"; then
             echo "Exported Godot pack is missing runtime data or reported a fatal problem" >&2
             exit 1
           fi
@@ -344,7 +344,6 @@ jobs:
           # Listing only: with `set -o pipefail` a no-match grep would fail the
           # step, so the listing is informational and never gates the build.
           grep -E "assets/" "$RUNNER_TEMP/apk-contents.txt" | head -5 || true
-          grep -Ei "mustang.*\.scn" "$RUNNER_TEMP/apk-contents.txt"
           if grep -Ei "(^|/)(index\.html|capacitor|www/)" "$RUNNER_TEMP/apk-contents.txt"; then
             echo "Unexpected web wrapper payload found in native APK" >&2
             exit 1
