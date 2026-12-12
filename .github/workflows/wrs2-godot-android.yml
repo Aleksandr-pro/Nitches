@@ -409,32 +409,14 @@ jobs:
 
           ТРЕБОВАНИЯ: 64-битная Windows 10/11 или Linux, видеокарта с Vulkan.
           EOF
-          WRS-2 ${VER} — ПК-версия (та же игра, что на телефоне)
-
-          ЗАПУСК
-          Windows: запустите WRS2.exe. Сборка не подписана,
-          поэтому SmartScreen может один раз показать предупреждение —
-          «Подробнее» -> «Выполнить в любом случае».
-          Linux: запустите WRS2.x86_64 (при необходимости
-          выполните: chmod +x WRS2.x86_64).
-
-          УПРАВЛЕНИЕ
-          W/A/S/D или стрелки — газ/руль/тормоз
-          SPACE — ручник/дрифт (пешком — прыжок), SHIFT — нитро (N2O) / бег
-          F — выйти из машины / сесть обратно (пешком: джойстик мышью или WASD)
-          C — камера, T — время суток, R — сброс на дорогу
-          F11 — полный экран. Сенсорные кнопки на экране тоже нажимаются мышью.
-
-          ТРЕБОВАНИЯ: 64-битная Windows 10/11 или Linux, видеокарта с Vulkan.
-          EOF
-          cp "$RUNNER_TEMP/PC-README.txt" "winter/build/windows/PC-README.txt"
-          cp "$RUNNER_TEMP/PC-README.txt" "winter/build/linux/PC-README.txt"
+          cp "$RUNNER_TEMP/PC-README.txt" winter/build/windows/PC-README.txt
+          cp "$RUNNER_TEMP/PC-README.txt" winter/build/linux/PC-README.txt
           (cd winter/build/windows && zip -9 -r "$GITHUB_WORKSPACE/WRS2-windows.zip" .)
           (cd winter/build/linux && zip -9 -r "$GITHUB_WORKSPACE/WRS2-linux.zip" .)
           ls -lh "$GITHUB_WORKSPACE"/WRS2-*.zip
           sha256sum "$GITHUB_WORKSPACE"/WRS2-*.zip | tee "$RUNNER_TEMP/desktop-sha256.txt"
           {
-            echo "## Native desktop builds"
+            echo "## WRS-2 desktop builds"
             echo ""
             echo '```text'
             cat "$RUNNER_TEMP/desktop-sha256.txt"
