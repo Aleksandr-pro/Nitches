@@ -85,9 +85,18 @@ var _airborne := false
 
 @onready var _visual: Node3D = get_node_or_null("Visual")
 
+## The chassis is a box dragged along the road, so engine contact friction would
+## fight the drivetrain directly: normal force is 14.5 kN and Godot's default
+## friction 1.0 gives 14.5 kN of resistance against the ~9 kN the engine makes -
+## the car simply would not move (measured: 8 km/h at 3250 rpm).
+## All grip in this game comes from the tyre model below, so the contact
+## material is made frictionless and the physics engine only stops penetration.
+const _SLICK := preload("res://scripts/slick_material.gd")
+
 
 func _ready() -> void:
 	mass = MASS_KG
+	physics_material_override = _SLICK.build()
 	# Godot's default damping is far too high for a car: it would eat the slide.
 	linear_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
 	linear_damp = 0.0
@@ -301,10 +310,21 @@ func _apply_steering_and_grip(delta: float, forward: Vector3, right: Vector3,
 	# --- lateral grip: damping of sideways sliding ---------------------------
 	# Crucial detail: the correction is a FORCE, not a velocity rewrite, so a
 	# slide has inertia and the car can be caught rather than snapped straight.
-	var lateral_correction := -lateral_speed * rear_grip * 2400.0
-	lateral_correction = clampf(lateral_correction, -absf(lateral_speed) * MASS_KG / delta * 0.9,
-		absf(lateral_speed) * MASS_KG / delta * 0.9)
+	# Lateral force from the tyres.  Because the chassis contact itself is
+	# frictionless (see slick_material.gd) this is the ONLY thing holding the car
+	# on line, so the gain is much higher than a wheel-based model would need:
+	# it has to cancel sideways velocity within a couple of frames.
+	var lateral_correction := -lateral_speed * rear_grip * 5800.0
+	# Cap at what the tyres can actually transmit: mu * m * g, split over the
+	# axles.  This is what makes ice slide instead of gluing.
+	var tyre_capacity := rear_grip * MASS_KG * 9.81
+	lateral_correction = clampf(lateral_correction, -tyre_capacity, tyre_capacity)
 	apply_central_force(right * lateral_correction)
+
+	# Longitudinal rolling resistance: without contact friction nothing slows the
+	# car when the throttle is released on flat ground.
+	var coast := -forward_speed * MASS_KG * 0.055
+	apply_central_force(forward * coast)
 
 	# Front axle resists rotation into the slide: this is what makes a drift
 	# holdable.  Less front grip at high slip = understeer out of the corner.
