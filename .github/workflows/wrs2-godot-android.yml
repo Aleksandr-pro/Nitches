@@ -249,6 +249,13 @@ jobs:
               -- --wrs2-smoke
           ) 2>&1 | tee "$RUNNER_TEMP/wrs2-logs/pack-smoke.log"
           grep -F "[wrs2-smoke] PASS" "$RUNNER_TEMP/wrs2-logs/pack-smoke.log"
+          # The exported pack must carry the baked art and audio, not just code.
+          strings "$PACK_PATH" > "$RUNNER_TEMP/wrs2-logs/pack-strings.txt"
+          for asset in snow_albedo asphalt_albedo ice_albedo slush_albedo bark_albedo needles_albedo engine_loop tire_snow_loop wind_loop; do
+            grep -q "$asset" "$RUNNER_TEMP/wrs2-logs/pack-strings.txt" \
+              || { echo "Exported pack is missing $asset" >&2; exit 1; }
+          done
+          echo "Exported pack contains every baked texture and audio loop"
           if grep -E "SCRIPT ERROR|\[native-smoke\] FAIL|WRS-2 world data is missing|WRS-2 world failed to build" "$RUNNER_TEMP/wrs2-logs/pack-smoke.log"; then
             echo "Exported Godot pack is missing runtime data or reported a fatal problem" >&2
             exit 1
@@ -331,8 +338,10 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           unzip -l "$APK_PATH" | tee "$RUNNER_TEMP/apk-contents.txt"
           grep -F "lib/arm64-v8a/libgodot_android.so" "$RUNNER_TEMP/apk-contents.txt"
-          grep -Ei "snow_albedo|asphalt_albedo" "$RUNNER_TEMP/apk-contents.txt"
-          grep -Ei "engine_loop" "$RUNNER_TEMP/apk-contents.txt"
+          # Godot stores game resources inside a packed archive in the APK, so
+          # individual texture names are not listed by unzip. The pack itself is
+          # verified below (and its own smoke run loads every resource).
+          grep -E "assets/" "$RUNNER_TEMP/apk-contents.txt" | head -5
           grep -Ei "mustang.*\.scn" "$RUNNER_TEMP/apk-contents.txt"
           if grep -Ei "(^|/)(index\.html|capacitor|www/)" "$RUNNER_TEMP/apk-contents.txt"; then
             echo "Unexpected web wrapper payload found in native APK" >&2
