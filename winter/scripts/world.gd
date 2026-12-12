@@ -46,12 +46,20 @@ var _surface_fn: Callable
 
 
 func build() -> void:
+	# Each phase is timed: a slow phase is a real hazard on a phone first launch
+	# and these numbers are the only way to catch a regression.
+	var t0 := Time.get_ticks_msec()
 	_build_environment()
 	_build_terrain()
+	var t1 := Time.get_ticks_msec()
 	_build_road()
+	var t2 := Time.get_ticks_msec()
 	_build_forest()
 	_build_backdrop()
 	_build_snowfall()
+	var t3 := Time.get_ticks_msec()
+	print("[wrs2] world build: terrain=%d ms road=%d ms forest=%d ms total=%d ms"
+		% [t1 - t0, t2 - t1, t3 - t2, t3 - t0])
 
 
 # --------------------------------------------------------------------------
@@ -322,8 +330,16 @@ func _build_road() -> void:
 		},
 	]
 
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	# One SurfaceTool PER material.  SurfaceTool starts a new surface every time
+	# set_material() changes the active material, and the road alternates
+	# materials on almost every quad - doing that in a single tool produced
+	# thousands of surfaces and took minutes to build.  Five tools give exactly
+	# five surfaces and five draw calls.
+	var tools: Array[SurfaceTool] = []
+	for i in surfaces.size():
+		var tool := SurfaceTool.new()
+		tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+		tools.append(tool)
 
 	var rows := ROAD_SEGMENTS * ROAD_POINTS_PER_SEGMENT
 	var z_step := ROAD_LENGTH / float(rows)
@@ -356,9 +372,8 @@ func _build_road() -> void:
 		for station in stations:
 			var offset: float = station
 			var point := Vector3(cx + normal.x * offset, 0.0, z + normal.y * offset)
-			var crown := 0.0
 			# Camber: the road is crowned in the middle so water runs off.
-			crown = -0.030 * absf(offset)
+			var crown := -0.030 * absf(offset)
 			var shoulder_lift := 0.0
 			if absf(offset) > half_lane:
 				# Ploughed bank rises above the blacktop.
@@ -374,26 +389,33 @@ func _build_road() -> void:
 				var station_center: float = (stations[i] + stations[i + 1]) * 0.5
 				var surf_index := _surface_index_for(z, station_center)
 				var uv_scale: float = surfaces[surf_index]["uv"]
+				var tool := tools[surf_index]
 				var v0 := float(row - 1) * z_step * uv_scale
 				var v1 := float(row) * z_step * uv_scale
 				var u0 := (stations[i] as float) * uv_scale
 				var u1 := (stations[i + 1] as float) * uv_scale
-				st.set_material(_road_material(surfaces, surf_index))
-				st.set_uv(Vector2(u0, v0))
-				st.add_vertex(a)
-				st.set_uv(Vector2(u1, v0))
-				st.add_vertex(b)
-				st.set_uv(Vector2(u0, v1))
-				st.add_vertex(c)
-				st.set_uv(Vector2(u1, v0))
-				st.add_vertex(b)
-				st.set_uv(Vector2(u1, v1))
-				st.add_vertex(d)
-				st.set_uv(Vector2(u0, v1))
-				st.add_vertex(c)
+				tool.set_uv(Vector2(u0, v0))
+				tool.add_vertex(a)
+				tool.set_uv(Vector2(u1, v0))
+				tool.add_vertex(b)
+				tool.set_uv(Vector2(u0, v1))
+				tool.add_vertex(c)
+				tool.set_uv(Vector2(u1, v0))
+				tool.add_vertex(b)
+				tool.set_uv(Vector2(u1, v1))
+				tool.add_vertex(d)
+				tool.set_uv(Vector2(u0, v1))
+				tool.add_vertex(c)
 		previous_row = current
 
-	_road_surface = st.commit()
+	_road_surface = ArrayMesh.new()
+	for i in tools.size():
+		var tool := tools[i]
+		tool.generate_normals()
+		tool.commit(_road_surface)
+		_road_surface.surface_set_material(_road_surface.get_surface_count() - 1,
+			_road_material(surfaces, i))
+
 	var inst := MeshInstance3D.new()
 	inst.name = "Road"
 	inst.mesh = _road_surface
@@ -402,6 +424,8 @@ func _build_road() -> void:
 	_road_body = StaticBody3D.new()
 	_road_body.name = "RoadBody"
 	var shape := CollisionShape3D.new()
+	# The collision hull is the visual ribbon; it is only ~18k triangles, which
+	# Jolt handles comfortably and keeps the car exactly on the painted surface.
 	shape.shape = _road_surface.create_trimesh_shape()
 	_road_body.add_child(shape)
 	_road_body.collision_layer = 1
