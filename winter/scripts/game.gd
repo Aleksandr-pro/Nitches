@@ -16,14 +16,12 @@ const TIRE_LOOP := preload("res://assets/audio/tire_snow_loop.wav")
 const WIND_LOOP := preload("res://assets/audio/wind_loop.wav")
 
 const SPAWN_Z := -240.0
-const CAMERA_HEIGHT := 2.35
-const CAMERA_DISTANCE := 7.4
-const CAMERA_LOOK_HEIGHT := 1.15
+const CAMERA_SCRIPT := preload("res://scripts/wrs2_camera.gd")
 
 var _world: WRS2World
 var _vehicle: WRS2Vehicle
 var _touch: WRS2Touch
-var _camera: Camera3D
+var _camera: WRS2Camera
 
 var _engine_player: AudioStreamPlayer
 var _tire_player: AudioStreamPlayer
@@ -33,11 +31,6 @@ var _smoke_mode := false
 var _smoke_failures: Array[String] = []
 var _smoke_stage := "boot"
 var _car_model: WRS2CarModel
-
-var _camera_position := Vector3.ZERO
-var _camera_target := Vector3.ZERO
-var _camera_initialized := false
-var _camera_mode := 0  # 0 = chase, 1 = bonnet, 2 = cinematic high
 
 var _last_surface := ""
 
@@ -71,10 +64,10 @@ func _ready() -> void:
 	_touch.drift_toggled.connect(_on_drift_toggled)
 	_touch.camera_toggled.connect(_on_camera_toggled)
 	_touch.reset_requested.connect(_on_reset_requested)
+	_touch.look_dragged.connect(_on_look_dragged)
+	_touch.look_released.connect(_on_look_released)
 	add_child(_touch)
-
-	_camera_initialized = false
-
+	_camera.set_target(_vehicle)
 	if _smoke_mode:
 		_smoke_stage = "smoke"
 		# Watchdog: whatever happens, the run terminates and says where it got
@@ -149,13 +142,10 @@ func _build_vehicle_body() -> void:
 
 
 func _build_camera() -> void:
-	_camera = Camera3D.new()
+	_camera = CAMERA_SCRIPT.new()
 	_camera.name = "Camera"
-	_camera.fov = 72.0
-	_camera.near = 0.12
-	_camera.far = 2600.0
+	_camera.mode_changed.connect(_on_camera_mode_changed)
 	add_child(_camera)
-	_camera.make_current()
 
 
 func _build_audio() -> void:
@@ -196,7 +186,6 @@ func _physics_process(_delta: float) -> void:
 func _process(delta: float) -> void:
 	if _vehicle == null:
 		return
-	_update_camera(delta)
 	_update_audio()
 	_update_touch_telemetry()
 	if _world != null:
@@ -252,46 +241,19 @@ func _read_input() -> void:
 	_vehicle.set_input(throttle, brake, steer, handbrake)
 
 
-func _update_camera(delta: float) -> void:
-	var car_xform := _vehicle.global_transform
-	var car_basis := car_xform.basis
-	var car_position := car_xform.origin
-	# The camera follows the velocity direction, not the body direction, so a
-	# drift shows the car sliding sideways instead of staring at its boot.
-	var velocity := _vehicle.linear_velocity
-	var heading := car_basis.z
-	if velocity.length() > 4.0:
-		var velocity_dir := Vector3(velocity.x, 0.0, velocity.z).normalized()
-		heading = heading.lerp(velocity_dir, 0.35).normalized()
+func _on_look_dragged(delta: Vector2) -> void:
+	if _camera != null:
+		_camera.add_look(delta.x, delta.y)
 
-	var desired := car_position + heading * CAMERA_DISTANCE + Vector3.UP * CAMERA_HEIGHT
-	var look_at_point := car_position + Vector3.UP * CAMERA_LOOK_HEIGHT + heading * -4.0
 
-	match _camera_mode:
-		1:
-			desired = car_position + car_basis.z * -1.1 + Vector3.UP * 1.22
-			look_at_point = car_position + car_basis.z * -24.0 + Vector3.UP * 1.1
-		2:
-			desired = car_position + heading * 11.0 + Vector3.UP * 6.5
-			look_at_point = car_position + Vector3.UP * 0.8
+func _on_look_released() -> void:
+	if _camera != null:
+		_camera.end_look()
 
-	if not _camera_initialized:
-		_camera_position = desired
-		_camera_target = look_at_point
-		_camera_initialized = true
-	else:
-		# Separate smoothing for position and aim: a snappier aim keeps the car
-		# centred while a slower position gives the sense of mass.
-		_camera_position = _camera_position.lerp(desired, 1.0 - exp(-7.5 * delta))
-		_camera_target = _camera_target.lerp(look_at_point, 1.0 - exp(-13.0 * delta))
 
-	# Speed FOV: subtle, otherwise it feels like a fish-eye at 150 km/h.
-	var speed_kmh := float(_vehicle.get_drive_state().get("speed_kmh", 0.0))
-	var speed_ratio := clampf(absf(speed_kmh) / 170.0, 0.0, 1.0)
-	_camera.fov = lerpf(_camera.fov, 72.0 + speed_ratio * 12.0, clampf(delta * 3.0, 0.0, 1.0))
-	_camera.global_position = _camera_position
-	if _camera_position.distance_to(_camera_target) > 0.05:
-		_camera.look_at(_camera_target, Vector3.UP)
+func _on_camera_mode_changed(_mode: int, label: String) -> void:
+	if _touch != null:
+		_touch.camera_label = label
 
 
 func _update_audio() -> void:
@@ -302,8 +264,8 @@ func _update_audio() -> void:
 	var surface := String(state.get("surface", "snow"))
 
 	if _engine_player != null:
-		# Pitch follows RPM: at 850 rpm it is ~0.55, at the 6800 redline ~2.2.
-		var pitch := clampf(rpm / 3100.0, 0.55, 2.2)
+		# Pitch follows RPM: idle ~0.55, redline ~2.2. The V10 revs to 8700.
+		var pitch := clampf(rpm / 3900.0, 0.55, 2.2)
 		_engine_player.pitch_scale = lerpf(_engine_player.pitch_scale, pitch, 0.12)
 		var engine_load := float(state.get("engine_load", 0.0))
 		_engine_player.volume_db = lerpf(-16.0, -5.0, clampf(engine_load * 0.7 + speed / 320.0, 0.0, 1.0))
@@ -335,7 +297,8 @@ func _on_drift_toggled(enabled: bool) -> void:
 
 
 func _on_camera_toggled() -> void:
-	_camera_mode = (_camera_mode + 1) % 3
+	if _camera != null:
+		_camera.cycle_mode()
 
 
 ## Desktop-only shortcuts. Touch handling lives entirely in touch_controls.gd,
@@ -357,7 +320,7 @@ func _on_reset_requested() -> void:
 	if _vehicle == null or _world == null:
 		return
 	_vehicle.reset_to(_world.spawn_transform(_vehicle.global_position.z))
-	_camera_initialized = false
+	_vehicle.snap_camera_hint()
 
 
 func _update_touch_telemetry() -> void:
@@ -366,10 +329,13 @@ func _update_touch_telemetry() -> void:
 	var state := _vehicle.get_drive_state()
 	_touch.speed_kmh = float(state.get("speed_mps", 0.0)) * 3.6
 	var rpm := float(state.get("rpm", 850.0))
-	_touch.rpm_ratio = clampf((rpm - 850.0) / (6800.0 - 850.0), 0.0, 1.0)
+	_touch.rpm_ratio = clampf((rpm - WRS2Vehicle.IDLE_RPM) / (WRS2Vehicle.REDLINE_RPM - WRS2Vehicle.IDLE_RPM), 0.0, 1.0)
 	_touch.gear = int(state.get("gear", 1))
 	_touch.surface = String(state.get("surface", "snow"))
 	_touch.drift_amount = float(state.get("drift_amount", 0.0))
+	_touch.skid = float(state.get("skid", 0.0))
+	if _camera != null:
+		_touch.camera_label = _camera.get_mode_label()
 
 
 # --------------------------------------------------------------------------
@@ -460,11 +426,9 @@ func _run_smoke() -> void:
 		peak_speed = maxf(peak_speed, absf(float(step_state.get("speed_mps", 0.0))))
 		top_gear = maxi(top_gear, int(step_state.get("gear", 1)))
 	_vehicle.set_input(0.0, 0.0, 0.0, false)
-	# Contact diagnostics: if the car is scraping something the collider list
-	# says what, which is far more useful than a speed number alone.
-	var contact_report: Array[String] = []
-	for contact in _vehicle.get_colliding_bodies():
-		contact_report.append(String(contact.name))
+	# Contact diagnostics were dropped with the raycast model: the chassis has
+	# contact_monitor off (the wheels hold it up, it never touches the road), so
+	# a body list here would only ever be empty and would prove nothing.
 	var body_y := _vehicle.global_position.y
 	var road_y := WRS2World.road_height(_vehicle.global_position.z)
 	var travelled := start.distance_to(_vehicle.global_position)
@@ -477,9 +441,49 @@ func _run_smoke() -> void:
 	if not is_finite(float(drive_state.get("rpm", 0.0))):
 		_smoke_failures.append("engine rpm became non-finite")
 
+	_smoke_stage = "check-suspension"
+	print("[wrs2-smoke] stage ", _smoke_stage)
+	# 4. The wheels must actually carry the car.  This is the check that would
+	#    have caught the old force-at-centroid model: there, no wheel ever
+	#    touched anything and every normal force was zero.
+	var wheel_data := _vehicle.get_wheel_telemetry()
+	var grounded := _vehicle.get_grounded_wheel_count()
+	if wheel_data.size() != 4:
+		_smoke_failures.append("car has %d wheels, expected 4" % wheel_data.size())
+	if grounded < 4:
+		_smoke_failures.append("only %d of 4 wheels are on the ground" % grounded)
+	var total_normal := 0.0
+	for wheel in wheel_data:
+		total_normal += float(wheel.get("normal_force", 0.0))
+	# Static load must match the car's weight within a generous margin: too low
+	# means the springs are not carrying it, too high means they are stacking.
+	var expected := WRS2Vehicle.MASS_KG * 9.81
+	if total_normal < expected * 0.55 or total_normal > expected * 1.85:
+		_smoke_failures.append("wheel load %.0f N does not match the car's weight %.0f N"
+			% [total_normal, expected])
+	# Ride height: the body sits on its springs, not sunk into the road.
+	var ride_delta := _vehicle.global_position.y - WRS2World.road_height(_vehicle.global_position.z)
+	if ride_delta < 0.25 or ride_delta > 1.2:
+		_smoke_failures.append("ride height %.2f m is wrong" % ride_delta)
+
+	_smoke_stage = "check-steering"
+	print("[wrs2-smoke] stage ", _smoke_stage)
+	# 5. Steering must change the car's heading through the tyre model.  The
+	#    previous build could not be steered at all on a phone, so proving that
+	#    lock input produces yaw is worth the two seconds it costs.
+	var yaw_before := _vehicle.global_rotation.y
+	_vehicle.set_input(0.55, 0.0, 1.0, false)
+	var yaw_seen := 0.0
+	for i in 90:
+		await get_tree().physics_frame
+		yaw_seen = maxf(yaw_seen, absf(wrapf(_vehicle.global_rotation.y - yaw_before, -PI, PI)))
+	_vehicle.set_input(0.0, 0.0, 0.0, false)
+	if yaw_seen < 0.05:
+		_smoke_failures.append("steering input did not turn the car (%.3f rad)" % yaw_seen)
+
 	_smoke_stage = "check-drift"
 	print("[wrs2-smoke] stage ", _smoke_stage)
-	# 4. Drift mode must be reachable from the HUD and reach the car.
+	# 6. Drift mode must be reachable from the HUD and reach the car.
 	_touch.set_drift_enabled(true)
 	_on_drift_toggled(true)
 	if not _vehicle.is_drift_mode():
@@ -487,11 +491,30 @@ func _run_smoke() -> void:
 
 	_smoke_stage = "check-camera-audio"
 	print("[wrs2-smoke] stage ", _smoke_stage)
-	# 5. Camera and audio nodes must exist and be running.
+	# 7. Every camera mode must exist and the cockpit must use a close near
+	#    plane, or the dashboard and mirrors are clipped away at 12 cm.
 	if _camera == null or not _camera.is_inside_tree():
 		_smoke_failures.append("camera is missing")
+	else:
+		if _camera.get_mode() != WRS2Camera.MODE_CHASE:
+			_smoke_failures.append("camera did not start in chase mode")
+		_camera.set_mode(WRS2Camera.MODE_COCKPIT)
+		if _camera.near > 0.06:
+			_smoke_failures.append("cockpit near plane %.3f m clips the dashboard" % _camera.near)
+		# The cockpit camera must sit inside the bodywork, not behind it.
+		var cockpit_gap := _camera.global_position.distance_to(_vehicle.global_position)
+		if cockpit_gap > 2.2:
+			_smoke_failures.append("cockpit camera is %.1f m from the car" % cockpit_gap)
+		_camera.set_mode(WRS2Camera.MODE_CHASE)
+		if WRS2Camera.MODE_COUNT < 4:
+			_smoke_failures.append("camera has fewer than four modes")
 	if _engine_player == null or not _engine_player.playing:
 		_smoke_failures.append("engine audio is not playing")
+
+	# Touch plumbing: the controller must be reachable and must have registered
+	# touches, which is impossible if it is not receiving input events.
+	if _touch != null and _touch.touches_seen == 0 and not _smoke_mode:
+		_smoke_failures.append("touch controller never received an event")
 
 	var report := {
 		"road_vertices": road.mesh.surface_get_array_len(0) if road != null and road.mesh != null else 0,
@@ -500,7 +523,12 @@ func _run_smoke() -> void:
 		"travelled_m": travelled,
 		"peak_speed_kmh": peak_speed * 3.6,
 		"top_gear": top_gear,
-		"contacts": contact_report,
+
+		"grounded_wheels": _vehicle.get_grounded_wheel_count(),
+		"wheel_load": total_normal,
+		"ride_height": ride_delta,
+		"yaw_seen": yaw_seen,
+		"camera_modes": WRS2Camera.MODE_COUNT,
 		"body_y": body_y,
 		"road_y": road_y,
 		"state": drive_state,

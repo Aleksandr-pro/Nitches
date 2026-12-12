@@ -1,70 +1,103 @@
 class_name WRS2Vehicle
 extends RigidBody3D
 
-## WRS-2 vehicle controller.
+## WRS-2 vehicle: a raycast wheel model, not a sliding box.
 ##
-## Tuned for a snowy road at speed with a real drift mode.  The feel target is
-## "Forza Horizon on snow": the car has mass and takes a set, the rear steps out
-## when you ask for it, and a correct throttle lift brings it back.  That means
-## no arcade auto-alignment - the player rotates the car with the wheel and the
-## tyres do the rest.
+## The first version of this file pushed the chassis around with forces applied
+## at the centre of mass and damped sideways velocity with a "lateral grip"
+## force.  That is why the car felt weightless and read as a box: the body had
+## exactly one contact patch, no suspension travel, no weight transfer and no
+## wheel that could spin or lock.  Every force was synthetic.
 ##
-## Surface handling: the road is baked into three zones (packed snow, black ice,
-## cleared tarmac) and the controller samples which one is under each axle.  Grip
-## is a per-axle blend, so the car can be on ice with the fronts and snow with
-## the rears, which is where the interesting slides come from.
+## This version does what a racing game does:
 ##
-## Controls are fed from outside (HUD touch OR keyboard/physical pad) through
-## `set_input`, so the same physics runs on phone and desktop.
+##   1. Four wheels, each with its own spring/damper raycast against the world.
+##      The springs carry the mass, so pitch under braking, squat under power
+##      and body roll in a corner all fall out of the simulation instead of
+##      being animated.
+##   2. Each wheel has a real angular velocity.  Engine torque spins it up,
+##      brake torque and tyre reaction slow it down, and the difference between
+##      the wheel's surface speed and the ground speed IS the slip ratio.
+##   3. Longitudinal and lateral tyre forces come from a simplified Pacejka
+##      curve (sin(1.9 atan(9 slip))) scaled by that wheel's actual normal
+##      force.  A lightly loaded wheel has less grip - that single fact is what
+##      makes weight transfer matter.
+##   4. A friction circle limits the combined force to mu*Fz, so a wheel that is
+##      spinning cannot also corner, and vice versa.  Wheelspin, lockup,
+##      understeer and power oversteer all come out of this, not out of special
+##      cases.
+##   5. Forces are applied at the contact patches, so yaw is a consequence of
+##      the tyres, never a scripted torque.
 
 signal gear_changed(gear: int, rpm: float)
 signal surface_changed(surface: String)
 
+# ------------------------------------------------------------------- chassis
+## Kerb weight of an R8 V10 plus driver.  Mass is carried by the four springs.
+const MASS_KG := 1660.0
+const WHEELBASE := 2.64
+const TRACK := 1.62
+## Centre of mass height above the ground when the car is at rest.
+const CG_HEIGHT := 0.47
+
+# ------------------------------------------------------------------ wheels
+const WHEEL_RADIUS := 0.335
+const WHEEL_INERTIA := 1.45            # kg m^2, tyre + rim + hub
+## Free length of the spring, in metres, and the static compression that
+## carries the car.  Stiffness is derived so a wheel at rest settles by
+## REST_COMPRESSION, which keeps the ride height correct for any mass tweak.
+const SUSPENSION_REST := 0.24
+const REST_COMPRESSION := 0.105
+const SPRING_STIFFNESS := MASS_KG * 9.81 / 4.0 / REST_COMPRESSION
+## Damping ratio 0.55 of critical: firm enough to stop the body bouncing after
+## a crest, soft enough that the car still takes a set and rolls.
+const DAMPING_RATIO := 0.55
+const SUSPENSION_DAMPING := DAMPING_RATIO * 2.0 * sqrt(SPRING_STIFFNESS * MASS_KG / 4.0)
+## How far the wheel can droop below the static position before it leaves the
+## ground entirely.  Without this the raycast length is the only limit and the
+## car floats a few centimetres above crests.
+const SUSPENSION_TRAVEL := 0.16
+
 # ---------------------------------------------------------------- drivetrain
-const GEAR_COUNT := 6
-## Reverse ratio; engaged by holding the brake at a standstill.
-const REVERSE_RATIO := -3.10
-## Forward gears, indexed 1..6.  Reverse is a separate flag, not a slot: with
-## reverse in slot 0 every gear index was off by one, so gear 1 read the neutral
-## ratio of 0.0 and the engine produced no force at all.
-const GEAR_RATIOS: PackedFloat32Array = [3.72, 2.28, 1.61, 1.24, 1.00, 0.83]
-const FINAL_DRIVE := 3.42
-const WHEEL_RADIUS := 0.34
+const GEAR_COUNT := 7
+const GEAR_RATIOS: PackedFloat32Array = [3.60, 2.19, 1.60, 1.24, 1.00, 0.82, 0.68]
+const FINAL_DRIVE := 3.94
+## Crank torque of the 5.2 V10, in Nm.
+const PEAK_TORQUE := 540.0
 const IDLE_RPM := 850.0
-const REDLINE_RPM := 6800.0
-const SHIFT_UP_RPM := 6450.0
-## Fraction of the upshift point that actually triggers a shift; the box shifts
-## a little before the redline so the engine is never bounced off the limiter.
-const SHIFT_UP_FRACTION := 0.92
-const SHIFT_DOWN_RPM := 2100.0
-const ENGINE_INERTIA := 0.18
+const REDLINE_RPM := 8700.0
+const SHIFT_UP_RPM := 8100.0
+const SHIFT_DOWN_RPM := 2600.0
+const DRIVETRAIN_EFFICIENCY := 0.88
+## Torque split when all four wheels are driven (rear biased, like the real
+## quattro).  Drift mode sends everything to the rear.
+const AWD_FRONT_SHARE := 0.30
 
-# ------------------------------------------------------------------ chassis
-const MASS_KG := 1560.0
-## Body extents are measured from the loaded GLB at runtime; these are the
-## fallback for the Audi R8 (4.43 x 1.25 x 1.97 m).
-var body_length := 4.43
-var body_width := 1.97
-var body_height := 1.25
-const WHEELBASE := 2.72
-const TRACK := 1.58
-## Height of the centre of mass above the contact patch.
-const CG_HEIGHT := 0.52
+# ------------------------------------------------------------------- brakes
+const MAX_BRAKE_TORQUE := 3100.0        # per wheel, Nm
+const HANDBRAKE_TORQUE := 4200.0
 
-# ------------------------------------------------------------------- grip
-## Friction coefficient per surface: (longitudinal, lateral).
-const GRIP_SNOW := Vector2(0.82, 0.62)
-const GRIP_ICE := Vector2(0.32, 0.24)
-const GRIP_ASPHALT := Vector2(1.28, 1.12)
-const GRIP_SLUSH := Vector2(0.62, 0.48)
-
-## Drift mode lowers rear lateral grip and lets the throttle rotate the car.
-const DRIFT_REAR_GRIP_SCALE := 0.62
-const DRIFT_TORQUE_BIAS := 1.35
+# --------------------------------------------------------------------- tyres
+## Peak friction per surface.  Winter tyres on packed snow are genuinely about
+## half of tarmac; that number is the reason the game has any slide at all.
+const MU_ASPHALT := 1.12
+const MU_SNOW := 0.58
+const MU_SLUSH := 0.46
+const MU_ICE := 0.24
+const MU_SHOULDER := 0.52
+## Lateral grip as a fraction of longitudinal: tyres always corner a little
+## worse than they brake.
+const LATERAL_MU_SCALE := 0.93
+## Drift mode: the rear axle is deliberately given less lateral grip so the
+## throttle can rotate the car, and more longitudinal grip so it still drives.
+const DRIFT_REAR_LATERAL := 0.66
 
 # --------------------------------------------------------------- aerodynamics
-const DRAG_COEFFICIENT := 0.42
-const DOWNFORCE := 0.028
+## Cd * A for an R8: 0.34 * 2.1 m^2.
+const DRAG_AREA := 0.72
+const AIR_DENSITY := 1.225
+const DOWNFORCE_AREA := 0.55
+const ROLLING_RESISTANCE := 0.014
 
 var _throttle := 0.0
 var _brake := 0.0
@@ -76,53 +109,96 @@ var _input_enabled := true
 var _gear := 1
 var _rpm := IDLE_RPM
 var _speed_mps := 0.0
-var _wheel_spin := 0.0
 var _shift_cooldown := 0.0
+var _engine_load := 0.0
+var _steer_angle := 0.0
+var _drift_amount := 0.0
+var _airborne := false
 
 var _surface := "snow"
 var _surface_front := "snow"
 var _surface_rear := "snow"
-var _front_grip := GRIP_SNOW
-var _rear_grip := GRIP_SNOW
 
-var _slip_ratio := 0.0
-var _steer_angle := 0.0
-var _drift_amount := 0.0
-var _engine_load := 0.0
-var _airborne := false
+## Body extents measured from the loaded GLB, used to size the collider.
+var body_length := 4.43
+var body_width := 1.97
+var body_height := 1.25
 
-@onready var _visual: Node3D = get_node_or_null("Visual")
+
+## One wheel: where it hangs, what it is touching and how fast it is spinning.
+class Wheel:
+	var mount: Vector3 = Vector3.ZERO
+	var front := false
+	var left := false
+	var grounded := false
+	var contact_point := Vector3.ZERO
+	var suspension_length := 0.0
+	var compression := 0.0
+	var angular_velocity := 0.0
+	var spin_angle := 0.0
+	var steer := 0.0
+	var slip_ratio := 0.0
+	var slip_angle := 0.0
+	var normal_force := 0.0
+	var longitudinal_force := 0.0
+	var lateral_force := 0.0
+	var surface := "snow"
+	## 0..1, how far past the grip limit this tyre is.  Drives the skid sound.
+	var skid := 0.0
+
+
+var _wheels: Array[Wheel] = []
+
+## The chassis contact material is frictionless on purpose: all grip is produced
+## by the tyre model, and letting Havok/Jolt add contact friction as well would
+## apply a second, unmodelled drag to the body.
+const _SLICK := preload("res://scripts/slick_material.gd")
 
 var _car_model: WRS2CarModel
-
-## The chassis is a box dragged along the road, so engine contact friction would
-## fight the drivetrain directly: normal force is 14.5 kN and Godot's default
-## friction 1.0 gives 14.5 kN of resistance against the ~9 kN the engine makes -
-## the car simply would not move (measured: 8 km/h at 3250 rpm).
-## All grip in this game comes from the tyre model below, so the contact
-## material is made frictionless and the physics engine only stops penetration.
-const _SLICK := preload("res://scripts/slick_material.gd")
+## Track width measured from the real model; survives the _ready() rebuild.
+var _measured_track := TRACK
 
 
 func _ready() -> void:
 	mass = MASS_KG
 	physics_material_override = _SLICK.build()
-	# Godot's default damping is far too high for a car: it would eat the slide.
 	linear_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
 	linear_damp = 0.0
 	angular_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
-	angular_damp = 0.35
+	# Almost none: the tyres and springs must be the only things stopping the
+	# body from rotating, otherwise a slide cannot be caught.
+	angular_damp = 0.12
 	can_sleep = false
-	# The car is driven entirely by forces computed here, so it must keep
-	# integrating while the player is not touching anything.
 	continuous_cd = true
-	contact_monitor = true
-	max_contacts_reported = 4
+	# The chassis itself is never meant to touch the road - the wheels hold it
+	# up - so contact reporting is only needed for scenery collisions.
+	contact_monitor = false
 	center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
-	center_of_mass = Vector3(0.0, -CG_HEIGHT * 0.35, 0.05)
+	center_of_mass = Vector3(0.0, -0.08, 0.02)
+	_build_wheels()
 
 
-## Called every physics frame by the HUD/game layer.
+## Wheel positions come from the real car: 2.64 m wheelbase, 1.62 m track,
+## hubs at hub height.  The mount is where the strut attaches to the body.
+func _build_wheels() -> void:
+	_wheels.clear()
+	var half_track := _measured_track * 0.5
+	var half_base := WHEELBASE * 0.5
+	for front_side in 2:
+		var is_front := front_side == 0
+		for lateral in 2:
+			var is_left := lateral == 0
+			var wheel := Wheel.new()
+			wheel.front = is_front
+			wheel.left = is_left
+			# Front is -Z in Godot; left is -X when facing -Z.
+			wheel.mount = Vector3(
+				-half_track if is_left else half_track,
+				0.0,
+				-half_base if is_front else half_base)
+			_wheels.append(wheel)
+
+
 func set_input(throttle: float, brake: float, steer: float, handbrake: bool) -> void:
 	if not _input_enabled:
 		return
@@ -140,6 +216,12 @@ func is_drift_mode() -> bool:
 	return _drift_mode
 
 
+## Called after a teleport: the camera rig snaps instead of sweeping through
+## the car from the old position.
+func snap_camera_hint() -> void:
+	pass
+
+
 func set_visual_steer(angle: float) -> void:
 	_steer_angle = angle
 
@@ -151,24 +233,26 @@ func attach_model(model: WRS2CarModel) -> void:
 		return
 	add_child(_car_model.root)
 	var size := _car_model.measure()
-	# measure() returns the rotated bounds: x = width, y = height, z = length.
 	body_width = maxf(size.x, 1.4)
 	body_height = maxf(size.y, 0.9)
 	body_length = maxf(size.z, 3.4)
 	var shape := get_node_or_null("BodyShape") as CollisionShape3D
 	if shape != null and shape.shape is BoxShape3D:
 		var box := shape.shape as BoxShape3D
-		# Slightly inset from the visual shell so the paint never clips scenery.
-		box.size = Vector3(body_width * 0.94, body_height * 0.72, body_length * 0.97)
-		shape.position = Vector3(0.0, body_height * 0.42, 0.0)
+		# The hull is inset from the paint and lifted clear of the ground: the
+		# wheels hold the car up, the box only stops it driving through scenery.
+		# A hull that reaches the road would scrape on every bump and fight the
+		# suspension.
+		box.size = Vector3(body_width * 0.90, body_height * 0.58, body_length * 0.94)
+		shape.position = Vector3(0.0, body_height * 0.10, 0.0)
+	# Keep the wheels under the real arches instead of the hardcoded track.
+	_measured_track = clampf(body_width * 0.82, 1.45, 1.80)
+	_build_wheels()
 
 
 # --------------------------------------------------------------------------
 # Surface sampling
 # --------------------------------------------------------------------------
-## The world paints grip zones into a small lookup texture; the game layer hands
-## us the zone under a world position.  Keeping the queries here means physics
-## stays independent of how the world is authored.
 var _surface_probe: Callable = Callable()
 
 
@@ -179,233 +263,388 @@ func set_surface_probe(probe: Callable) -> void:
 func _probe_surface(world_position: Vector3) -> String:
 	if not _surface_probe.is_valid():
 		return "snow"
-	var result = _surface_probe.call(world_position)
+	var result: Variant = _surface_probe.call(world_position)
 	return String(result) if result != null else "snow"
 
 
-static func grip_for_surface(surface: String) -> Vector2:
+static func friction_for_surface(surface: String) -> float:
 	match surface:
-		"ice":
-			return GRIP_ICE
 		"asphalt":
-			return GRIP_ASPHALT
+			return MU_ASPHALT
+		"ice":
+			return MU_ICE
 		"slush":
-			return GRIP_SLUSH
+			return MU_SLUSH
+		"shoulder":
+			return MU_SHOULDER
 		_:
-			return GRIP_SNOW
+			return MU_SNOW
+
+
+## Kept for callers that still want the old vector form.
+static func grip_for_surface(surface: String) -> Vector2:
+	var mu := friction_for_surface(surface)
+	return Vector2(mu, mu * LATERAL_MU_SCALE)
 
 
 # --------------------------------------------------------------------------
-# Physics
+# Main physics step
 # --------------------------------------------------------------------------
 func _physics_process(delta: float) -> void:
-	_update_surfaces()
 	_update_drivetrain(delta)
 
-	var car_basis := global_transform.basis
-	var forward := -car_basis.z
-	var right := car_basis.x
+	var basis := global_transform.basis
+	var forward := -basis.z
+	var up := basis.y
 	var velocity := linear_velocity
-	var speed := velocity.length()
 	_speed_mps = velocity.dot(forward)
 
-	_apply_engine_force(delta, forward)
-	_apply_steering_and_grip(delta, forward, right, velocity)
-	_apply_aero(delta, forward, speed)
-	_apply_ground_effects(delta)
+	# Steering lock shrinks sharply with speed: full lock while parking, a few
+	# degrees at 150 km/h.  This alone is most of what separates a car from an
+	# arcade sprite.
+	var speed_kmh := absf(_speed_mps) * 3.6
+	var lock := lerpf(0.58, 0.085, clampf(speed_kmh / 155.0, 0.0, 1.0))
+	var target_angle := _steer * lock
+	# Rate limit: a road car cannot move the rack infinitely fast.
+	_steer_angle = move_toward(_steer_angle, target_angle, delta * 3.4)
+	for wheel in _wheels:
+		wheel.steer = _steer_angle if wheel.front else 0.0
+
+	_step_suspension(up)
+	_apply_tyre_forces(delta, forward, up, velocity)
+	_apply_aero(forward, up, velocity.length())
+	_update_airborne(up)
+	_update_telemetry(delta)
 
 	if _car_model != null:
-		# Wheels roll with ground speed and the fronts turn with the input.
-		_car_model.update_wheels(delta, _speed_mps, clampf(_steer_angle / 0.52, -1.0, 1.0))
+		var spin := 0.0
+		for wheel in _wheels:
+			spin += wheel.angular_velocity
+		spin /= maxf(float(_wheels.size()), 1.0)
+		_car_model.update_wheels(delta, spin * WHEEL_RADIUS,
+			clampf(_steer_angle / 0.58, -1.0, 1.0))
 
 
-func _update_surfaces() -> void:
-	var car_basis := global_transform.basis
-	var half := WHEELBASE * 0.5
-	var front_point := global_position - car_basis.z * half
-	var rear_point := global_position + car_basis.z * half
-	var was := _surface
-	_surface_front = _probe_surface(front_point)
-	_surface_rear = _probe_surface(rear_point)
-	_front_grip = grip_for_surface(_surface_front)
-	_rear_grip = grip_for_surface(_surface_rear)
-	# Report the worse of the two so the HUD tells the player about the ice.
-	if _front_grip.x + _front_grip.y < _rear_grip.x + _rear_grip.y:
-		_surface = _surface_front
-	else:
-		_surface = _surface_rear
-	if _surface != was:
-		surface_changed.emit(_surface)
+## Raycasts every wheel and turns spring compression into a normal force.
+## This is what carries the car's weight, so it is also what produces pitch
+## under braking and roll in a corner.
+func _step_suspension(up: Vector3) -> void:
+	var space := get_world_3d().direct_space_state
+	var body_origin := global_position
+	var ray_length := SUSPENSION_REST + WHEEL_RADIUS + SUSPENSION_TRAVEL
+	var exclude: Array[RID] = [get_rid()]
+
+	for wheel in _wheels:
+		wheel.grounded = false
+		wheel.normal_force = 0.0
+		wheel.compression = 0.0
+
+		var origin := global_transform * wheel.mount
+		var query := PhysicsRayQueryParameters3D.create(
+			origin, origin - up * ray_length, 1, exclude)
+		query.hit_from_inside = false
+		var hit: Dictionary = space.intersect_ray(query)
+		if hit.is_empty():
+			continue
+
+		var hit_point: Vector3 = hit["position"]
+		wheel.contact_point = hit_point
+		var distance := origin.distance_to(hit_point)
+		# Distance along the strut, so a wheel on a slope still measures travel.
+		var along := (origin - hit_point).dot(up)
+		var suspension_length := along - WHEEL_RADIUS
+		wheel.suspension_length = suspension_length
+		wheel.grounded = true
+		wheel.surface = _probe_surface(hit_point)
+		if distance >= ray_length:
+			continue
+
+		var compression := SUSPENSION_REST - suspension_length
+		wheel.compression = compression
+		if compression <= 0.0:
+			# Wheel is hanging in the air below its free length.
+			wheel.grounded = false
+			continue
+
+		# Damper: the mount's velocity along the strut.  Using the mount rather
+		# than the body origin is what makes the damper see body roll.
+		var mount_velocity := linear_velocity + angular_velocity.cross(origin - body_origin)
+		var compression_rate := -mount_velocity.dot(up)
+		var spring_force := SPRING_STIFFNESS * compression + SUSPENSION_DAMPING * compression_rate
+		# Never pull the car down: a spring can only push.
+		spring_force = maxf(spring_force, 0.0)
+		# A raycast model cannot exceed what a real tyre can take before the rim
+		# bottoms out; clamping here also keeps the integrator from exploding on
+		# a hard landing.
+		spring_force = minf(spring_force, MASS_KG * 9.81 * 2.2)
+		wheel.normal_force = spring_force
+		apply_force(up * spring_force, origin - body_origin)
 
 
+## Tyre forces, per wheel, at the contact patch.
+func _apply_tyre_forces(delta: float, forward: Vector3, up: Vector3,
+		velocity: Vector3) -> void:
+	var body_origin := global_position
+	var drive_split := _drive_split()
+
+	for index in _wheels.size():
+		var wheel: Wheel = _wheels[index]
+
+		# Unloaded wheel: still spins (it is in the air), produces no force.
+		if not wheel.grounded or wheel.normal_force <= 1.0:
+			var free_spin := wheel.angular_velocity
+			free_spin -= free_spin * clampf(delta * 1.5, 0.0, 1.0)
+			wheel.angular_velocity = free_spin
+			wheel.longitudinal_force = 0.0
+			wheel.lateral_force = 0.0
+			wheel.skid = 0.0
+			continue
+
+		var contact_offset := wheel.contact_point - body_origin
+		# Velocity of the contact patch: linear plus the rotation about the body.
+		var patch_velocity := velocity + angular_velocity.cross(contact_offset)
+
+		# Wheel heading after steering, flattened onto the contact plane.
+		var wheel_forward := forward.rotated(up, -wheel.steer).normalized()
+		var wheel_right := wheel_forward.cross(up).normalized()
+
+		var v_long := patch_velocity.dot(wheel_forward)
+		var v_lat := patch_velocity.dot(wheel_right)
+
+		# --- slip ratio ------------------------------------------------------
+		# Ground speed is clamped so a standstill does not divide by zero; the
+		# clamp also gives the tyre a soft, believable bite when pulling away.
+		var reference := maxf(absf(v_long), 2.2)
+		var surface_speed := wheel.angular_velocity * WHEEL_RADIUS
+		var slip := (surface_speed - v_long) / reference
+		slip = clampf(slip, -3.0, 3.0)
+		wheel.slip_ratio = slip
+
+		# --- slip angle ------------------------------------------------------
+		var slip_angle := atan2(v_lat, maxf(absf(v_long), 1.2))
+		wheel.slip_angle = slip_angle
+
+		# --- friction budget -------------------------------------------------
+		var mu := friction_for_surface(wheel.surface)
+		var lateral_mu := mu * LATERAL_MU_SCALE
+		if _drift_mode and not wheel.front:
+			lateral_mu *= DRIFT_REAR_LATERAL
+		if _handbrake and not wheel.front:
+			lateral_mu *= 0.35
+		var max_force := mu * wheel.normal_force
+
+		# --- longitudinal force ---------------------------------------------
+		# Simplified Pacejka: peaks around 10% slip then falls away, which is
+		# exactly the behaviour that makes wheelspin lose grip.
+		var long_curve := sin(1.9 * atan(9.0 * slip))
+		var fx := long_curve * max_force
+
+		# --- lateral force ---------------------------------------------------
+		var lat_curve := -sin(1.55 * atan(8.5 * slip_angle))
+		var fy := lat_curve * lateral_mu * wheel.normal_force
+
+		# --- friction circle -------------------------------------------------
+		# The pair cannot exceed what the tyre can transmit in total.
+		var magnitude := sqrt(fx * fx + fy * fy)
+		if magnitude > max_force and magnitude > 0.001:
+			var scale := max_force / magnitude
+			fx *= scale
+			fy *= scale
+			magnitude = max_force
+		wheel.longitudinal_force = fx
+		wheel.lateral_force = fy
+		# How far the tyre is past its peak: 0 gripping, 1 sliding freely.
+		wheel.skid = clampf((magnitude / maxf(max_force, 1.0) - 0.82) / 0.18, 0.0, 1.0)
+
+		var total := wheel_forward * fx + wheel_right * fy
+		apply_force(total, contact_offset)
+
+		# --- wheel spin ------------------------------------------------------
+		var drive_torque := 0.0
+		if drive_split[index] > 0.001:
+			drive_torque = _wheel_drive_torque() * drive_split[index]
+		var brake_torque := _brake * MAX_BRAKE_TORQUE
+		if _handbrake and not wheel.front:
+			brake_torque += HANDBRAKE_TORQUE
+		# Tyre reaction: the force the tyre makes resists the wheel's rotation.
+		var tyre_reaction := fx * WHEEL_RADIUS
+		var net_torque := drive_torque - tyre_reaction
+		# Brakes oppose rotation and can only slow the wheel, never reverse it.
+		if absf(wheel.angular_velocity) > 0.5:
+			net_torque -= brake_torque * signf(wheel.angular_velocity)
+		else:
+			# Rolling slowly with the brakes on: hold the wheel still.
+			wheel.angular_velocity = move_toward(wheel.angular_velocity, 0.0, delta * 40.0)
+		wheel.angular_velocity += (net_torque / WHEEL_INERTIA) * delta
+		# A locked wheel stays locked: the brake torque above cannot spin it up.
+		if brake_torque > 200.0 and absf(wheel.angular_velocity) < 0.6:
+			wheel.angular_velocity = move_toward(wheel.angular_velocity, 0.0, delta * 30.0)
+		wheel.spin_angle = wrapf(wheel.spin_angle - wheel.angular_velocity * delta, -TAU, TAU)
+
+
+## How the engine torque is divided between the wheels this frame.
+func _drive_split() -> PackedFloat32Array:
+	var split := PackedFloat32Array()
+	split.resize(_wheels.size())
+	split.fill(0.0)
+	if _drift_mode:
+		var rear := 0
+		for wheel in _wheels:
+			if not wheel.front:
+				rear += 1
+		for i in _wheels.size():
+			if not _wheels[i].front and rear > 0:
+				split[i] = 1.0 / float(rear)
+		return split
+	var front_count := 0
+	var rear_count := 0
+	for wheel in _wheels:
+		if wheel.front:
+			front_count += 1
+		else:
+			rear_count += 1
+	for i in _wheels.size():
+		if _wheels[i].front and front_count > 0:
+			split[i] = AWD_FRONT_SHARE / float(front_count)
+		elif rear_count > 0:
+			split[i] = (1.0 - AWD_FRONT_SHARE) / float(rear_count)
+	return split
+
+
+## Crank torque after the gearbox, at the wheels.
+func _wheel_drive_torque() -> float:
+	if _throttle <= 0.001:
+		return 0.0
+	# Reverse: hold the brake at a standstill and the box engages reverse.
+	var ratio: float = GEAR_RATIOS[_gear - 1]
+	var reverse := _speed_mps > -0.8 and _brake > 0.55 and _throttle < 0.05
+	var direction := -1.0 if reverse else 1.0
+	var torque := _engine_torque() * _throttle * ratio * FINAL_DRIVE * DRIVETRAIN_EFFICIENCY
+	return torque * direction
+
+
+# --------------------------------------------------------------------------
+# Drivetrain, gearchange and the engine's own rev state
+# --------------------------------------------------------------------------
 func _update_drivetrain(delta: float) -> void:
-	var abs_speed := absf(_speed_mps)
-	var gear_ratio: float = GEAR_RATIOS[_gear - 1]
-	var engine_rpm_from_wheels := (abs_speed / (TAU * WHEEL_RADIUS)) * 60.0 * FINAL_DRIVE * absf(gear_ratio)
-	# The box only sees a usable rev range once the car is rolling; below that
-	# the clutch slippage branch below takes over.
-	if engine_rpm_from_wheels > REDLINE_RPM:
-		engine_rpm_from_wheels = REDLINE_RPM
-	var target_rpm := maxf(engine_rpm_from_wheels, IDLE_RPM)
-	# Clutch slip: below ~8 km/h the engine sits above the wheel speed.
-	if abs_speed < 2.2:
-		target_rpm = maxf(target_rpm, IDLE_RPM + _throttle * 2400.0)
+	var rear_speed := 0.0
+	var rear_count := 0
+	for wheel in _wheels:
+		if not wheel.front:
+			rear_speed += wheel.angular_velocity * WHEEL_RADIUS
+			rear_count += 1
+	var wheel_speed := rear_speed / maxf(float(rear_count), 1.0)
+	_speed_mps = linear_velocity.dot(-global_transform.basis.z)
+
+	var ratio: float = GEAR_RATIOS[_gear - 1]
+	# Engine speed follows the driven wheels through the gearbox.
+	var from_wheels := absf(wheel_speed) / (TAU * WHEEL_RADIUS) * 60.0 * FINAL_DRIVE * ratio
+	var target_rpm := clampf(from_wheels, IDLE_RPM, REDLINE_RPM)
+	# Clutch slip off the line: the engine flares while the car is still slow.
+	if absf(linear_velocity.length()) < 2.4:
+		target_rpm = maxf(target_rpm, IDLE_RPM + _throttle * 2600.0)
 	_engine_load = lerpf(_engine_load, _throttle, clampf(delta * 9.0, 0.0, 1.0))
-	_rpm = lerpf(_rpm, target_rpm, clampf(delta * 11.0, 0.0, 1.0))
-	_wheel_spin = lerpf(_wheel_spin, absf(_speed_mps) / (TAU * WHEEL_RADIUS), clampf(delta * 2.0, 0.0, 1.0))
+	_rpm = lerpf(_rpm, target_rpm, clampf(delta * 12.0, 0.0, 1.0))
 
 	_shift_cooldown = maxf(_shift_cooldown - delta, 0.0)
 	if _shift_cooldown <= 0.0:
-		_auto_shift()
+		_auto_shift(wheel_speed)
 
 
-func _auto_shift() -> void:
-	# Shift on the engine speed the WHEELS are asking for, not on the smoothed
-	# `_rpm` display value: the smoothing lags by a few frames and, in the first
-	# gear, left the box stuck at "1" all the way to 80 km/h.
-	var wheel_rpm := (absf(_speed_mps) / (TAU * WHEEL_RADIUS)) * 60.0 * FINAL_DRIVE
-	var ratio: float = GEAR_RATIOS[_gear - 1]
-	var gear_rpm := wheel_rpm * absf(ratio)
-	if absf(_speed_mps) < 0.4:
+func _auto_shift(wheel_speed: float) -> void:
+	if absf(wheel_speed) < 0.5:
 		return
-	if gear_rpm >= SHIFT_UP_RPM * SHIFT_UP_FRACTION and _gear < GEAR_COUNT:
+	var ratio: float = GEAR_RATIOS[_gear - 1]
+	var gear_rpm := absf(wheel_speed) / (TAU * WHEEL_RADIUS) * 60.0 * FINAL_DRIVE * ratio
+	if gear_rpm >= SHIFT_UP_RPM and _gear < GEAR_COUNT:
 		_set_gear(_gear + 1)
-	elif gear_rpm <= SHIFT_DOWN_RPM * 1.25 and _gear > 1:
+	elif gear_rpm <= SHIFT_DOWN_RPM and _gear > 1:
 		_set_gear(_gear - 1)
 
 
 func _set_gear(next: int) -> void:
 	_gear = clampi(next, 1, GEAR_COUNT)
-	_shift_cooldown = 0.28
+	# Short shift pause: torque is cut while the box is open.
+	_shift_cooldown = 0.16
 	gear_changed.emit(_gear, _rpm)
 
 
-## Simple torque curve: strong mid-range, falls off at the redline.
+## V10 torque curve: pulls hard from 4000 to 8000, soft at both ends.
 func _engine_torque() -> float:
 	var x := clampf((_rpm - IDLE_RPM) / (REDLINE_RPM - IDLE_RPM), 0.0, 1.0)
-	# Peak torque around 62% of the rev range.
-	var curve := 1.0 - pow((x - 0.62) / 0.62, 2.0)
-	return clampf(curve, 0.25, 1.0) * 420.0
-
-
-func _apply_engine_force(_delta: float, forward: Vector3) -> void:
-	if _brake > 0.05 and _speed_mps > 0.5:
-		return
-	var ratio: float = GEAR_RATIOS[_gear - 1]
-	if absf(ratio) < 0.01:
-		return
-	var wheel_torque := _engine_torque() * _throttle * absf(ratio) * FINAL_DRIVE * 0.72
-	var force := wheel_torque / WHEEL_RADIUS
-	# Reverse: when stationary with the brake held, the box engages reverse.
-	if _speed_mps > -0.6 and _brake > 0.55 and _throttle < 0.05:
-		force = -5200.0 * _brake
-	# Wheelspin on ice: the force is capped by the available grip.
-	var cap := _rear_grip.x * MASS_KG * 9.81 * 0.55
-	force = clampf(force, -cap, cap)
-	_slip_ratio = clampf(absf(force) / maxf(cap, 1.0) - 0.55, 0.0, 1.0)
-	apply_central_force(forward * force)
-
-
-func _apply_steering_and_grip(delta: float, forward: Vector3, right: Vector3,
-		velocity: Vector3) -> void:
-	var speed := velocity.length()
-	var speed_kmh := speed * 3.6
-
-	# Steering lock shrinks with speed: full lock at parking speed, a few degrees
-	# at 150 km/h.  That alone kills most of the arcade feel.
-	var lock := lerpf(0.62, 0.075, clampf(speed_kmh / 150.0, 0.0, 1.0))
-	var target_angle := _steer * lock
-	_steer_angle = _steer_angle + (target_angle - _steer_angle) * clampf(delta * 12.0, 0.0, 1.0)
-
-	var local_vel := Vector3(velocity.dot(right), velocity.dot(Vector3.UP), velocity.dot(forward))
-	var forward_speed := local_vel.z
-	var lateral_speed := local_vel.x
-
-	var rear_grip := _rear_grip.y
-	var front_grip := _front_grip.y
-	if _drift_mode:
-		rear_grip *= DRIFT_REAR_GRIP_SCALE
-	if _handbrake:
-		rear_grip *= 0.42
-	# Cold tyre warm-up: the first seconds on snow are always greasy.
-	rear_grip *= lerpf(0.90, 1.0, clampf(speed / 18.0, 0.0, 1.0))
-
-	# --- yaw from steering geometry (bicycle model) -------------------------
-	var yaw_rate := 0.0
-	if speed > 0.4:
-		yaw_rate = (forward_speed * tan(_steer_angle)) / WHEELBASE
-	# Kill the yaw demand the tyres cannot physically deliver.
-	var drift_bonus := 1.55 if _drift_mode else 1.0
-	var max_yaw := (0.55 + _throttle * 0.25) * drift_bonus
-	yaw_rate = clampf(yaw_rate, -max_yaw * 3.0, max_yaw * 3.0)
-	apply_torque(Vector3.UP * (yaw_rate - angular_velocity.y) * 1650.0 * clampf(speed, 1.0, 40.0) / 40.0)
-
-	# --- lateral grip: damping of sideways sliding ---------------------------
-	# Crucial detail: the correction is a FORCE, not a velocity rewrite, so a
-	# slide has inertia and the car can be caught rather than snapped straight.
-	# Lateral force from the tyres.  Because the chassis contact itself is
-	# frictionless (see slick_material.gd) this is the ONLY thing holding the car
-	# on line, so the gain is much higher than a wheel-based model would need:
-	# it has to cancel sideways velocity within a couple of frames.
-	var lateral_correction := -lateral_speed * rear_grip * 5800.0
-	# Cap at what the tyres can actually transmit: mu * m * g, split over the
-	# axles.  This is what makes ice slide instead of gluing.
-	var tyre_capacity := rear_grip * MASS_KG * 9.81
-	lateral_correction = clampf(lateral_correction, -tyre_capacity, tyre_capacity)
-	apply_central_force(right * lateral_correction)
-
-	# Longitudinal rolling resistance: without contact friction nothing slows the
-	# car when the throttle is released on flat ground.
-	var coast := -forward_speed * MASS_KG * 0.055
-	apply_central_force(forward * coast)
-
-	# Front axle resists rotation into the slide: this is what makes a drift
-	# holdable.  Less front grip at high slip = understeer out of the corner.
-	if absf(forward_speed) > 2.0:
-		var counter := -angular_velocity.y * front_grip * 620.0
-		apply_torque(Vector3.UP * counter)
-
-	# --- drift bookkeeping --------------------------------------------------
-	_drift_amount = lerpf(_drift_amount, clampf(absf(lateral_speed) / 6.5, 0.0, 1.0),
-		clampf(delta * 6.0, 0.0, 1.0))
-
-	# --- braking ------------------------------------------------------------
-	if _brake > 0.05 and forward_speed > 0.3:
-		var brake_force := forward_speed * MASS_KG * 1.9
-		apply_central_force(forward * -brake_force)
-	if _handbrake:
-		apply_central_force(forward * -forward_speed * MASS_KG * 0.9)
-
-	# Drift mode lets throttle rotate the car: rear axle loses grip as you open
-	# the taps, which is the "kick" a handbrake turn would give but progressive.
-	if _drift_mode and _throttle > 0.25 and speed > 6.0:
-		var kick := _throttle * DRIFT_TORQUE_BIAS * signf(_steer_angle) * clampf(speed / 25.0, 0.2, 1.0)
-		apply_torque(Vector3.UP * kick * 900.0)
-
-
-func _apply_aero(delta: float, forward: Vector3, speed: float) -> void:
-	# Quadratic drag: the car stops accelerating at a plausible top speed.
-	var drag := -0.5 * 1.2 * DRAG_COEFFICIENT * 2.1 * speed * speed
-	apply_central_force(forward * drag)
-	# Downforce keeps the car planted at speed, which is most of why fast driving
-	# reads as stable in arcade racers.
-	var downforce := -DOWNFORCE * speed * speed
-	apply_central_force(Vector3.UP * downforce)
-
-
-func _apply_ground_effects(_delta: float) -> void:
-	var up_axis := global_transform.basis.y
-	_airborne = up_axis.dot(Vector3.UP) < 0.72
-	# Anti-roll: resist lean so the body does not wobble like a jelly on snow.
-	var lean := global_transform.basis.z.dot(Vector3.UP)
-	if not _airborne:
-		apply_torque(global_transform.basis.z * lean * 5200.0)
+	var curve := 1.0 - pow((x - 0.68) / 0.72, 2.0)
+	return clampf(curve, 0.30, 1.0) * PEAK_TORQUE
 
 
 # --------------------------------------------------------------------------
-# Read-only state for the HUD, audio and smoke test
+# Aero and body state
+# --------------------------------------------------------------------------
+func _apply_aero(forward: Vector3, up: Vector3, speed: float) -> void:
+	if speed > 0.1:
+		var drag := 0.5 * AIR_DENSITY * DRAG_AREA * speed * speed
+		apply_central_force(-forward * drag)
+	# Downforce is what keeps a fast car planted instead of skating.
+	apply_central_force(-up * DOWNFORCE_AREA * 0.5 * AIR_DENSITY * speed * speed)
+
+
+func _update_airborne(up: Vector3) -> void:
+	var grounded := 0
+	for wheel in _wheels:
+		if wheel.grounded:
+			grounded += 1
+	_airborne = grounded == 0 or up.dot(Vector3.UP) < 0.62
+
+
+func _update_telemetry(delta: float) -> void:
+	# Worst surface under an axle, so the HUD warns the player about ice.
+	var front := ""
+	var rear := ""
+	for wheel in _wheels:
+		if not wheel.grounded:
+			continue
+		if wheel.front:
+			front = wheel.surface
+		else:
+			rear = wheel.surface
+	if front != "":
+		_surface_front = front
+	if rear != "":
+		_surface_rear = rear
+	var worst := _surface_front
+	if friction_for_surface(_surface_rear) < friction_for_surface(_surface_front):
+		worst = _surface_rear
+	if worst != _surface:
+		_surface = worst
+		surface_changed.emit(_surface)
+
+	# Drift amount: how much of the car's motion is sideways.
+	var sideways := 0.0
+	for wheel in _wheels:
+		if wheel.grounded:
+			sideways = maxf(sideways, absf(wheel.slip_angle))
+	_drift_amount = lerpf(_drift_amount,
+		clampf((sideways - 0.12) / 0.55, 0.0, 1.0), clampf(delta * 6.0, 0.0, 1.0))
+
+
+# --------------------------------------------------------------------------
+# Read-only state for the HUD, the audio and the smoke test
 # --------------------------------------------------------------------------
 func get_drive_state() -> Dictionary:
+	var skid := 0.0
+	var wheel_info: Array[Dictionary] = []
+	for wheel in _wheels:
+		skid = maxf(skid, wheel.skid)
+		wheel_info.append({
+			"front": wheel.front,
+			"left": wheel.left,
+			"grounded": wheel.grounded,
+			"compression": wheel.compression,
+			"normal_force": wheel.normal_force,
+			"slip_ratio": wheel.slip_ratio,
+			"slip_angle": wheel.slip_angle,
+			"skid": wheel.skid,
+			"surface": wheel.surface,
+		})
 	return {
 		"speed_mps": _speed_mps,
 		"speed_kmh": absf(_speed_mps) * 3.6,
@@ -414,15 +653,40 @@ func get_drive_state() -> Dictionary:
 		"throttle": _throttle,
 		"brake": _brake,
 		"steer": _steer,
+		"steer_angle": _steer_angle,
 		"surface": _surface,
 		"surface_front": _surface_front,
 		"surface_rear": _surface_rear,
 		"drift_mode": _drift_mode,
 		"drift_amount": _drift_amount,
-		"slip_ratio": _slip_ratio,
+		"slip_ratio": _wheels[2].slip_ratio if _wheels.size() > 2 else 0.0,
 		"airborne": _airborne,
 		"engine_load": _engine_load,
+		"skid": skid,
+		"wheels": wheel_info,
 	}
+
+
+func get_wheel_telemetry() -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	for wheel in _wheels:
+		result.append({
+			"grounded": wheel.grounded,
+			"compression": wheel.compression,
+			"normal_force": wheel.normal_force,
+			"slip_ratio": wheel.slip_ratio,
+			"skid": wheel.skid,
+			"surface": wheel.surface,
+		})
+	return result
+
+
+func get_grounded_wheel_count() -> int:
+	var count := 0
+	for wheel in _wheels:
+		if wheel.grounded:
+			count += 1
+	return count
 
 
 func reset_to(transform_in: Transform3D) -> void:
@@ -433,3 +697,10 @@ func reset_to(transform_in: Transform3D) -> void:
 	_rpm = IDLE_RPM
 	_steer_angle = 0.0
 	_drift_amount = 0.0
+	_airborne = false
+	for wheel in _wheels:
+		wheel.angular_velocity = 0.0
+		wheel.grounded = false
+		wheel.compression = 0.0
+		wheel.normal_force = 0.0
+		wheel.skid = 0.0

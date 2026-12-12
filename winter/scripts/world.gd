@@ -53,6 +53,8 @@ func build() -> void:
 	_build_terrain()
 	var t1 := Time.get_ticks_msec()
 	_build_road()
+	_build_road_markings()
+	_build_roadside_furniture()
 	var t2 := Time.get_ticks_msec()
 	_build_forest()
 	_build_backdrop()
@@ -566,8 +568,12 @@ func _build_forest() -> void:
 	var canopy_instance := MultiMeshInstance3D.new()
 	canopy_instance.name = "ForestCanopy"
 	canopy_instance.multimesh = canopy
-	canopy_instance.material_override = _pbr("needles_albedo.png", "needles_normal.png",
+	var canopy_mat := _pbr("needles_albedo.png", "needles_normal.png",
 		"needles_rough.png", 0.28)
+	# MultiMesh instance colours multiply the vertex colours, so the per-tree
+	# snow tint survives and the white shells stay white.
+	canopy_mat.vertex_color_use_as_albedo = true
+	canopy_instance.material_override = canopy_mat
 	add_child(canopy_instance)
 
 	# One collision body per tree would be 3400 bodies; the corridor is what the
@@ -600,17 +606,29 @@ func _make_conifer_canopy() -> Mesh:
 			var p1 := Vector3(cos(a1) * radius, base_y + droop, sin(a1) * radius)
 			var apex := Vector3(0.0, base_y + height, 0.0)
 			var inner := Vector3(0.0, base_y, 0.0)
+			# Snow load: the upper part of each shell is white, the drooping
+			# skirt shows green. Vertex colours do this for free - a second
+			# material would double the draw calls for the whole forest.
+			var green := Color(0.13, 0.24, 0.16)
+			var snow_tint := Color(0.90, 0.93, 0.97)
+			st.set_color(snow_tint)
 			st.set_normal((p0 - inner).normalized().lerp(Vector3.UP, 0.35))
 			st.add_vertex(p0)
+			st.set_color(snow_tint)
 			st.set_normal((p1 - inner).normalized().lerp(Vector3.UP, 0.35))
 			st.add_vertex(p1)
+			st.set_color(snow_tint)
 			st.set_normal(Vector3.UP)
 			st.add_vertex(apex)
-			# Underside so the shell is closed from below.
+			# Underside shows needles, not snow: this is what the player sees
+			# when driving under the canopy.
+			st.set_color(green)
 			st.set_normal(Vector3.DOWN)
 			st.add_vertex(p0)
+			st.set_color(green)
 			st.set_normal(Vector3.DOWN)
 			st.add_vertex(inner)
+			st.set_color(green)
 			st.set_normal(Vector3.DOWN)
 			st.add_vertex(p1)
 	return st.commit()
@@ -627,13 +645,180 @@ func _build_near_road_collision(trunks: MultiMesh) -> void:
 		if distance > ROAD_HALF_WIDTH + SHOULDER_WIDTH + 9.0:
 			continue
 		var shape := CollisionShape3D.new()
+		# Trunks scale with the instance, so a fat tree gets a fat collider.
+		var trunk_scale := maxf(xform.basis.get_scale().x, 0.3)
 		var capsule := CylinderShape3D.new()
-		capsule.radius = 0.42
+		capsule.radius = 0.42 * trunk_scale
 		capsule.height = 9.0
 		shape.shape = capsule
 		shape.position = xform.origin + Vector3.UP * 4.5
 		body.add_child(shape)
 	add_child(body)
+
+
+# --------------------------------------------------------------------------
+# Lane markings
+# --------------------------------------------------------------------------
+## A road with no paint does not read as a road, no matter how good the snow is.
+## These are real ribbons laid 2 cm above the tarmac: a dashed centre line and
+## two solid edge lines, following the same analytic centre curve as the mesh so
+## they never drift off the blacktop.
+##
+## They live in their own node with casts_shadow off and a small unshaded-ish
+## material: paint is the brightest thing on a winter road and it must not pick
+## up the blue ambient bounce or it turns grey.
+func _build_road_markings() -> void:
+	var root := Node3D.new()
+	root.name = "RoadMarkings"
+	add_child(root)
+
+	var paint := StandardMaterial3D.new()
+	paint.albedo_color = Color(0.93, 0.93, 0.90)
+	paint.roughness = 0.62
+	paint.metallic = 0.0
+	# Paint is flat on the road and thin: no shadowing, no z-fighting help needed
+	# beyond the 2 cm lift.
+	paint.cull_mode = BaseMaterial3D.CULL_DISABLED
+
+	# --- centre line: 4 m dash, 6 m gap --------------------------------
+	var dash := _make_marking_strip(0.0, 0.14, 4.0, 6.0)
+	if dash != null:
+		var inst := MeshInstance3D.new()
+		inst.name = "CentreLine"
+		inst.mesh = dash
+		inst.material_override = paint
+		inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(inst)
+
+	# --- solid edge lines at the lane boundary --------------------------
+	for side in [-1.0, 1.0]:
+		var edge := _make_marking_strip(side * (ROAD_HALF_WIDTH - 0.22), 0.12, 0.0, 0.0)
+		if edge != null:
+			var inst := MeshInstance3D.new()
+			inst.name = "EdgeLine" + ("L" if side < 0.0 else "R")
+			inst.mesh = edge
+			inst.material_override = paint
+			inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(inst)
+
+
+## Builds a painted ribbon at `offset` from the centre line.  With dash/gap > 0
+## it is dashed along Z; with both 0 it is continuous.
+func _make_marking_strip(offset: float, width: float, dash: float, gap: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var step := 2.0
+	var z := -ROAD_LENGTH * 0.5
+	var drawn := 0
+	while z < ROAD_LENGTH * 0.5 - step:
+		var segment_start := z
+		var segment_end := z + step
+		if dash > 0.0:
+			var period := dash + gap
+			var phase := fposmod(segment_start, period)
+			if phase > dash:
+				z += step
+				continue
+		var x0 := road_center_x(segment_start)
+		var x1 := road_center_x(segment_end)
+		var y0 := road_height(segment_start) + 0.022
+		var y1 := road_height(segment_end) + 0.022
+		var dx0 := road_center_dx(segment_start)
+		var dx1 := road_center_dx(segment_end)
+		var n0 := Vector2(1.0, -dx0).normalized()
+		var n1 := Vector2(1.0, -dx1).normalized()
+		var half := width * 0.5
+		var a := Vector3(x0 + n0.x * (offset - half), y0, segment_start + n0.y * (offset - half))
+		var b := Vector3(x1 + n1.x * (offset - half), y1, segment_end + n1.y * (offset - half))
+		var c := Vector3(x0 + n0.x * (offset + half), y0, segment_start + n0.y * (offset + half))
+		var d := Vector3(x1 + n1.x * (offset + half), y1, segment_end + n1.y * (offset + half))
+		# Wound to face up.
+		st.add_vertex(a)
+		st.add_vertex(c)
+		st.add_vertex(b)
+		st.add_vertex(b)
+		st.add_vertex(c)
+		st.add_vertex(d)
+		drawn += 1
+		z += step
+	if drawn == 0:
+		return null
+	st.generate_normals()
+	return st.commit()
+
+
+# --------------------------------------------------------------------------
+# Roadside furniture: reflector posts, the single strongest "this is a real
+# winter road" cue there is.  A MultiMesh of ~140 posts costs one draw call.
+# --------------------------------------------------------------------------
+func _build_roadside_furniture() -> void:
+	var spacing := 34.0
+	var count_per_side := int(ROAD_LENGTH / spacing)
+	var total := count_per_side * 2
+	if total <= 0:
+		return
+
+	var post_mesh := BoxMesh.new()
+	post_mesh.size = Vector3(0.10, 1.05, 0.10)
+
+	var posts := MultiMesh.new()
+	posts.transform_format = MultiMesh.TRANSFORM_3D
+	posts.mesh = post_mesh
+	posts.instance_count = total
+
+	var index := 0
+	var z := -ROAD_LENGTH * 0.5 + spacing * 0.5
+	while index < total and z < ROAD_LENGTH * 0.5:
+		var x := road_center_x(z)
+		var y := road_height(z)
+		var dx := road_center_dx(z)
+		var normal := Vector2(1.0, -dx).normalized()
+		for side in [-1.0, 1.0]:
+			if index >= total:
+				break
+			var offset := side * (ROAD_HALF_WIDTH + SHOULDER_WIDTH * 0.55)
+			# Posts sit on the ploughed bank, whose lift we already model.
+			var bank_lift := 0.34 + (absf(offset) - ROAD_HALF_WIDTH) * 0.16
+			var position := Vector3(
+				x + normal.x * offset,
+				y + bank_lift + 0.42,
+				z + normal.y * offset)
+			posts.set_instance_transform(index, Transform3D(Basis.IDENTITY, position))
+			index += 1
+		z += spacing
+	posts.instance_count = index
+
+	var inst := MultiMeshInstance3D.new()
+	inst.name = "RoadsidePosts"
+	var post_mat := StandardMaterial3D.new()
+	post_mat.albedo_color = Color(0.86, 0.88, 0.90)
+	post_mat.roughness = 0.55
+	inst.multimesh = posts
+	inst.material_override = post_mat
+	inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(inst)
+
+	# Red reflectors: tiny boxes at eye height on every post, unshaded so they
+	# read as retro-reflective glass instead of grey plastic.
+	var reflector_mesh := BoxMesh.new()
+	reflector_mesh.size = Vector3(0.11, 0.11, 0.035)
+	var reflectors := MultiMesh.new()
+	reflectors.transform_format = MultiMesh.TRANSFORM_3D
+	reflectors.mesh = reflector_mesh
+	reflectors.instance_count = posts.instance_count
+	for i in posts.instance_count:
+		var xform: Transform3D = posts.get_instance_transform(i)
+		reflectors.set_instance_transform(i,
+			Transform3D(Basis.IDENTITY, xform.origin + Vector3(0.0, 0.40, 0.0)))
+	var reflector_inst := MultiMeshInstance3D.new()
+	reflector_inst.name = "RoadsideReflectors"
+	var reflector_mat := StandardMaterial3D.new()
+	reflector_mat.albedo_color = Color(0.95, 0.20, 0.12)
+	reflector_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	reflector_inst.multimesh = reflectors
+	reflector_inst.material_override = reflector_mat
+	reflector_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(reflector_inst)
 
 
 # --------------------------------------------------------------------------
@@ -657,11 +842,21 @@ func _build_backdrop() -> void:
 		for c in 4:
 			var a := angle + float(c) / 4.0 * TAU * 0.16 + rng.randf_range(-0.05, 0.05)
 			corners.append(base + Vector3(cos(a) * spread, rng.randf_range(-10, 30), sin(a) * spread))
+		# Snow line: the top third is snow, the base is dark rock. The apex is
+		# always snowy, the skirt always rock, so the transition reads even when
+		# a peak is only 40 px tall through the fog.
+		var rock := Color(0.38, 0.42, 0.50)
+		var snow := Color(0.93, 0.95, 0.99)
+		var snow_line := height * 0.42
 		for c in 4:
+			var corner_color := rock if corners[c].y - base.y < snow_line else snow
+			st.set_color(corner_color)
 			st.set_normal(Vector3.UP)
 			st.add_vertex(corners[c])
+			st.set_color(corner_color)
 			st.set_normal(Vector3.UP)
 			st.add_vertex(corners[(c + 1) % 4])
+			st.set_color(snow)
 			st.set_normal(Vector3.UP)
 			st.add_vertex(apex)
 
@@ -669,10 +864,13 @@ func _build_backdrop() -> void:
 	var inst := MeshInstance3D.new()
 	inst.name = "DistantPeaks"
 	inst.mesh = mesh
+	# Vertex colours carry the snow line: rock at the base, snow above it. A
+	# single flat colour made the peaks read as cardboard cut-outs; the tonal
+	# break is what makes them look like mountains seen through haze.
 	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.82, 0.87, 0.94)
+	mat.vertex_color_use_as_albedo = true
+	mat.albedo_color = Color.WHITE
 	mat.roughness = 0.95
-	# Unshaded-ish: the peaks are beyond the fog, so lighting them adds nothing.
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
 	inst.material_override = mat
 	inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
