@@ -391,12 +391,16 @@ func _run_smoke() -> void:
 	var start := _vehicle.global_position
 	var peak_speed := 0.0
 	var top_gear := 1
-	for i in 300:
-		_vehicle.set_input(1.0, 0.0, 0.0, false)
-		_vehicle._physics_process(1.0 / 60.0)
+	# Drive it through the REAL physics server.  Calling _physics_process() by
+	# hand only queues forces; without a physics step the body never integrates,
+	# which is exactly what an earlier version of this test got wrong.
+	_vehicle.set_input(1.0, 0.0, 0.0, false)
+	for i in 240:
+		await get_tree().physics_frame
 		var step_state := _vehicle.get_drive_state()
 		peak_speed = maxf(peak_speed, absf(float(step_state.get("speed_mps", 0.0))))
 		top_gear = maxi(top_gear, int(step_state.get("gear", 1)))
+	_vehicle.set_input(0.0, 0.0, 0.0, false)
 	var travelled := start.distance_to(_vehicle.global_position)
 	var drive_state := _vehicle.get_drive_state()
 	# A car that reaches 80 km/h in 5 s from its own torque has working gears.
