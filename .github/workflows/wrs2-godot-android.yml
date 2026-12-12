@@ -215,11 +215,18 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/wrs2-logs"
-          "$GODOT_BIN" --headless --path "$PROJECT_PATH" --import --quit \
+          # The editor import pass has its own budget: if it overruns we want a
+          # distinct exit code and a visible marker instead of a silent 124.
+          echo "[wrs2] stage import"
+          timeout 420 "$GODOT_BIN" --headless --path "$PROJECT_PATH" --import --quit \
             2>&1 | tee "$RUNNER_TEMP/wrs2-logs/import.log"
-          # 300 s: the first run on a cold cache has to import every texture.
+          echo "[wrs2] stage import-done"
+          grep -Ei "ERROR|SCRIPT ERROR" "$RUNNER_TEMP/wrs2-logs/import.log" | head -30 || true
+          # 300 s: the project builds its whole world before the first frame.
+          echo "[wrs2] stage smoke-start"
           timeout 300 "$GODOT_BIN" --headless --path "$PROJECT_PATH" \
             -- --wrs2-smoke 2>&1 | tee "$RUNNER_TEMP/wrs2-logs/source-smoke.log"
+          echo "[wrs2] stage smoke-done"
           grep -F "[wrs2-smoke] PASS" "$RUNNER_TEMP/wrs2-logs/source-smoke.log"
           if grep -E "SCRIPT ERROR|\[native-smoke\] FAIL|WRS-2 world data is missing|WRS-2 world failed to build" "$RUNNER_TEMP/wrs2-logs/source-smoke.log"; then
             echo "Native source smoke reported a fatal runtime problem" >&2
@@ -254,11 +261,11 @@ jobs:
           import os
           from pathlib import Path
 
-          log_dir = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "native-logs"
+          log_dir = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "wrs2-logs"
           summary_path = Path(os.environ["GITHUB_STEP_SUMMARY"])
           markers = (
-              "[wrs2] world build stats:",
-              "[native-smoke]",
+              "[wrs2]",
+              "[wrs2-smoke]",
               "SCRIPT ERROR",
               "ERROR:",
               "WRS-2 world",
@@ -273,7 +280,7 @@ jobs:
           with summary_path.open("a", encoding="utf-8") as summary:
               summary.write("\n## WRS-2 smoke diagnostics\n\n")
               if not log_dir.exists():
-                  summary.write("No native smoke logs were produced.\n")
+                  summary.write("No WRS-2 smoke logs were produced.\n")
               for log_path in sorted(log_dir.glob("*.log")):
                   lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
                   selected = [line for line in lines if any(marker in line for marker in markers)]
@@ -283,8 +290,10 @@ jobs:
                   summary.write("\n".join(selected[-80:]))
                   summary.write("\n```\n\n")
                   for line in selected:
-                      if "[wrs2-smoke] FAIL" in line or "SCRIPT ERROR" in line or "WRS-2 world" in line:
-                          print(f"::error title=WRS-2 smoke {log_path.name}::{annotation_escape(line[:900])}")
+                      if "[wrs2-smoke] FAIL" in line or "SCRIPT ERROR" in line or "[wrs2] world build" in line:
+                          print(f"::error title=WRS-2 {log_path.name}::{annotation_escape(line[:900])}")
+                      elif "[wrs2]" in line and "stage" in line:
+                          print(f"::notice title=WRS-2 stage::{annotation_escape(line[:400])}")
                       elif "[wrs2-smoke] stage" in line:
                           print(f"::notice title=WRS-2 smoke stage::{annotation_escape(line[:400])}")
                       elif "[wrs2-smoke] PASS" in line or "[wrs2] world build stats:" in line:
