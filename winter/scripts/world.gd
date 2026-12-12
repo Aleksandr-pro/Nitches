@@ -265,7 +265,11 @@ func _build_terrain() -> void:
 
 ## Coarse height-field collider for the terrain.
 func _build_terrain_collision() -> HeightMapShape3D:
-	const COLLISION_RES := 65
+	# 257 nodes over 2600 m = ~10 m per cell.  A coarser map (65 nodes, 40 m per
+	# cell) linearly interpolates straight through the road's camber and crown,
+	# so the terrain hull stuck up through the tarmac and the car wedged on it:
+	# the smoke test measured 8 km/h with the engine at 3250 rpm.
+	const COLLISION_RES := 257
 	var shape := HeightMapShape3D.new()
 	shape.map_width = COLLISION_RES
 	shape.map_depth = COLLISION_RES
@@ -277,7 +281,15 @@ func _build_terrain_collision() -> HeightMapShape3D:
 		var z := -TERRAIN_SIZE * 0.5 + float(iz) * step
 		for ix in COLLISION_RES:
 			var x := -TERRAIN_SIZE * 0.5 + float(ix) * step
-			heights[index] = _terrain_height(x, z)
+			var height := _terrain_height(x, z)
+			# Under the carriageway the terrain is sunk well below the road
+			# ribbon. The ribbon has its own trimesh collider, so the car is
+			# always supported by the painted surface and never by the ground
+			# pushing up through it.
+			var offset := absf(x - road_center_x(z))
+			if offset < ROAD_HALF_WIDTH + SHOULDER_WIDTH + 6.0:
+				height = minf(height, road_height(z) - 1.1)
+			heights[index] = height
 			index += 1
 	shape.map_data = heights
 	return shape

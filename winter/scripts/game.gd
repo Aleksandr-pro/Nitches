@@ -401,6 +401,13 @@ func _run_smoke() -> void:
 		peak_speed = maxf(peak_speed, absf(float(step_state.get("speed_mps", 0.0))))
 		top_gear = maxi(top_gear, int(step_state.get("gear", 1)))
 	_vehicle.set_input(0.0, 0.0, 0.0, false)
+	# Contact diagnostics: if the car is scraping something the collider list
+	# says what, which is far more useful than a speed number alone.
+	var contact_report: Array[String] = []
+	for contact in _vehicle.get_colliding_bodies():
+		contact_report.append(String(contact.name))
+	var body_y := _vehicle.global_position.y
+	var road_y := WRS2World.road_height(_vehicle.global_position.z)
 	var travelled := start.distance_to(_vehicle.global_position)
 	var drive_state := _vehicle.get_drive_state()
 	# A car that reaches 80 km/h in 5 s from its own torque has working gears.
@@ -434,6 +441,9 @@ func _run_smoke() -> void:
 		"travelled_m": travelled,
 		"peak_speed_kmh": peak_speed * 3.6,
 		"top_gear": top_gear,
+		"contacts": contact_report,
+		"body_y": body_y,
+		"road_y": road_y,
 		"state": drive_state,
 	}
 	if _smoke_failures.is_empty():
