@@ -92,6 +92,11 @@ func _ready() -> void:
 func _find_material_center(material_name: String, node: Node) -> Vector3:
 	# Typed as Vector3 with a sentinel return: returning Variant here made every
 	# caller infer Variant, which Godot 4.8 rejects as a warning-as-error.
+	#
+	# The first version of this used mesh.get_aabb(), which is the AABB of the
+	# WHOLE mesh: every surface of the body reported the same centre, so the
+	# headlight and tail light "agreed" and the orientation check could never
+	# pass. Surface-scoped vertices are the only correct source.
 	if node is MeshInstance3D:
 		var mesh_instance := node as MeshInstance3D
 		var mesh := mesh_instance.mesh
@@ -100,7 +105,15 @@ func _find_material_center(material_name: String, node: Node) -> Vector3:
 				var material := mesh.surface_get_material(surface)
 				if material == null or String(material.resource_name) != material_name:
 					continue
-				return mesh_instance.global_transform * mesh.get_aabb().get_center()
+				var arrays: Array = mesh.surface_get_arrays(surface)
+				var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+				if verts.is_empty():
+					continue
+				var center := Vector3.ZERO
+				for vertex in verts:
+					center += vertex
+				center /= float(verts.size())
+				return mesh_instance.global_transform * center
 	for child in node.get_children():
 		var found := _find_material_center(material_name, child)
 		if found != Vector3.INF:
@@ -399,10 +412,13 @@ func _run_smoke() -> void:
 		else:
 			_smoke_failures.append("car model has no headlight/tail light materials to verify")
 
-	# Landscape, not portrait: the first build shipped a portrait phone game.
-	var viewport_size := get_viewport().get_visible_rect().size
-	if viewport_size.x <= viewport_size.y:
-		_smoke_failures.append("viewport is portrait (%dx%d)" % [int(viewport_size.x), int(viewport_size.y)])
+	# Landscape, not portrait. The headless CI viewport is square (1280x1280),
+	# so the window size proves nothing; the project setting is what shipped a
+	# vertical game last time, and that is what we assert on.
+	var orientation := int(ProjectSettings.get_setting("display/window/handheld/orientation", 0))
+	# 0=landscape, 1=portrait, 4=sensor landscape, 5=sensor portrait.
+	if orientation == 1 or orientation == 5:
+		_smoke_failures.append("project is set to portrait orientation (%d)" % orientation)
 
 	# The touch controller must be present, visible and plugged into the car.
 	if _touch == null or not _touch.is_inside_tree():
