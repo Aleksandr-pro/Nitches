@@ -228,10 +228,11 @@ func _build_terrain() -> void:
 	plane.subdivide_depth = TERRAIN_RES
 	plane.orientation = PlaneMesh.FACE_Y
 
+	# get_mesh_arrays() returns Array where every element is Variant.
 	var arrays := plane.get_mesh_arrays()
 	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
 	for i in verts.size():
-		var v := verts[i]
+		var v: Vector3 = verts[i]
 		var z := -v.z  # PlaneMesh is built in XZ with +Z toward the viewer.
 		v.y = _terrain_height(v.x, z)
 		verts[i] = v
@@ -318,7 +319,7 @@ func _terrain_height(x: float, z: float) -> float:
 # Road ribbon with painted surface zones and ploughed shoulders
 # --------------------------------------------------------------------------
 func _build_road() -> void:
-	var surfaces := [
+	var surfaces: Array[Dictionary] = [
 		{
 			"albedo": "asphalt_albedo.png", "normal": "asphalt_normal.png",
 			"rough": "asphalt_rough.png", "uv": 0.14,
@@ -359,7 +360,7 @@ func _build_road() -> void:
 
 	# Lateral stations: -shoulder .. +shoulder, with the lane edges doubled so a
 	# crisp material change happens exactly at the blacktop edge.
-	var stations := [
+	var stations: Array[float] = [
 		-half_lane - SHOULDER_WIDTH,
 		-half_lane,
 		-half_lane * 0.62,
@@ -400,7 +401,7 @@ func _build_road() -> void:
 				var station_center: float = (stations[i] + stations[i + 1]) * 0.5
 				var surf_index := _surface_index_for(z, station_center)
 				var uv_scale: float = surfaces[surf_index]["uv"]
-				var tool := tools[surf_index]
+				var tool: SurfaceTool = tools[surf_index]
 				var v0 := float(row - 1) * z_step * uv_scale
 				var v1 := float(row) * z_step * uv_scale
 				var u0 := (stations[i] as float) * uv_scale
@@ -421,7 +422,7 @@ func _build_road() -> void:
 
 	_road_surface = ArrayMesh.new()
 	for i in tools.size():
-		var tool := tools[i]
+		var tool: SurfaceTool = tools[i]
 		tool.generate_normals()
 		tool.commit(_road_surface)
 		_road_surface.surface_set_material(_road_surface.get_surface_count() - 1,
@@ -468,7 +469,7 @@ func _road_material(surfaces: Array, index: int) -> Material:
 	if _material_cache.has(index):
 		return _material_cache[index]
 	var spec: Dictionary = surfaces[index]
-	var mat := _pbr(spec["albedo"], spec["normal"], spec["rough"], 1.0)
+	var mat := _pbr(String(spec["albedo"]), String(spec["normal"]), String(spec["rough"]), 1.0)
 	# The UVs already carry the scale, so keep the material at 1:1.
 	mat.uv1_scale = Vector3.ONE
 	_material_cache[index] = mat
@@ -581,7 +582,7 @@ func _make_conifer_canopy() -> Mesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	const RADIAL := 9
-	var tiers := [
+	var tiers: Array[Dictionary] = [
 		{"y": 0.0, "radius": 2.55, "height": 5.6},
 		{"y": 2.9, "radius": 1.95, "height": 4.6},
 		{"y": 5.4, "radius": 1.25, "height": 3.6},
@@ -621,7 +622,7 @@ func _build_near_road_collision(trunks: MultiMesh) -> void:
 	body.collision_layer = 1
 	body.collision_mask = 0
 	for i in trunks.instance_count:
-		var xform := trunks.get_instance_transform(i)
+		var xform: Transform3D = trunks.get_instance_transform(i)
 		var distance := absf(xform.origin.x - road_center_x(xform.origin.z))
 		if distance > ROAD_HALF_WIDTH + SHOULDER_WIDTH + 9.0:
 			continue

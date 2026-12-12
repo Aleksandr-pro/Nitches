@@ -89,7 +89,9 @@ func _ready() -> void:
 
 ## Centroid of every primitive using `material_name`, in the model's local space.
 ## Used to prove the car faces the way it drives.
-func _find_material_center(material_name: String, node: Node) -> Variant:
+func _find_material_center(material_name: String, node: Node) -> Vector3:
+	# Typed as Vector3 with a sentinel return: returning Variant here made every
+	# caller infer Variant, which Godot 4.8 rejects as a warning-as-error.
 	if node is MeshInstance3D:
 		var mesh_instance := node as MeshInstance3D
 		var mesh := mesh_instance.mesh
@@ -98,13 +100,12 @@ func _find_material_center(material_name: String, node: Node) -> Variant:
 				var material := mesh.surface_get_material(surface)
 				if material == null or String(material.resource_name) != material_name:
 					continue
-				var center := mesh_instance.global_transform * mesh.get_aabb().get_center()
-				return center
+				return mesh_instance.global_transform * mesh.get_aabb().get_center()
 	for child in node.get_children():
 		var found := _find_material_center(material_name, child)
-		if found != null:
+		if found != Vector3.INF:
 			return found
-	return null
+	return Vector3.INF
 
 
 func _on_smoke_watchdog() -> void:
@@ -390,15 +391,13 @@ func _run_smoke() -> void:
 		# Orientation: the headlights must be ahead of the tail lights along the
 		# car's own forward axis (-Z), otherwise the car drives backwards.
 		var forward := -_vehicle.global_transform.basis.z
-		var front_point: Variant = _find_material_center("Headlight", _car_model.root)
-		var rear_point: Variant = _find_material_center("TailLight", _car_model.root)
-		if front_point != null and rear_point != null:
-			var front_vec: Vector3 = front_point
-			var rear_vec: Vector3 = rear_point
-			var front_offset := front_vec.dot(forward)
-			var rear_offset := rear_vec.dot(forward)
-			if front_offset <= rear_offset:
+		var front_vec := _find_material_center("Headlight", _car_model.root)
+		var rear_vec := _find_material_center("TailLight", _car_model.root)
+		if front_vec != Vector3.INF and rear_vec != Vector3.INF:
+			if front_vec.dot(forward) <= rear_vec.dot(forward):
 				_smoke_failures.append("car is facing backwards (headlights behind tail lights)")
+		else:
+			_smoke_failures.append("car model has no headlight/tail light materials to verify")
 
 	# Landscape, not portrait: the first build shipped a portrait phone game.
 	var viewport_size := get_viewport().get_visible_rect().size

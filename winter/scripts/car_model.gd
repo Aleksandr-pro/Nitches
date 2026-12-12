@@ -191,7 +191,7 @@ func update_wheels(delta: float, spin_mps: float, steer: float) -> void:
 		node.transform.basis = basis
 	# Front wheels are the first two collected (FL, FR).
 	for i in mini(2, steer_nodes.size()):
-		var node := steer_nodes[i]
+		var node: Node3D = steer_nodes[i]
 		node.rotation.y = -_steer_angle
 
 
