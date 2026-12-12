@@ -1,0 +1,463 @@
+# WRS-2: winter road drive. Separate Godot project (winter/) with its own
+# Android package, signing key and release tag, so it never touches the
+# Nitches Horizon build. Every run publishes a fresh uniquely-tagged release
+# and the workspace smoke test gates it.
+name: Build WRS-2 Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - 'arena/**'
+    paths:
+      - 'winter/**'
+      - '.github/workflows/wrs2-godot-android.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wrs2-godot-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GODOT_VERSION: '4.7.2'
+  GODOT_STATUS: 'stable'
+  PROJECT_PATH: winter
+  APK_PATH: winter/build/android/WRS2.apk
+  WINDOWS_EXE: winter/build/windows/WRS2.exe
+  LINUX_BIN: winter/build/linux/WRS2.x86_64
+
+jobs:
+  build-wrs2-apk:
+    name: Godot 4 WRS-2 Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          lfs: false
+          fetch-depth: 0
+
+      - name: Bake textures and audio
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet numpy
+          python3 winter/tools/generate_winter_textures.py
+          python3 winter/tools/generate_winter_audio.py
+          test -s winter/assets/textures/snow_albedo.png
+          test -s winter/assets/textures/asphalt_albedo.png
+          test -s winter/assets/audio/engine_loop.wav
+
+      - name: Setup Java 17 (required by the Godot Android toolchain)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK packages
+        run: |
+          set -euo pipefail
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          SDKMANAGER="$(command -v sdkmanager || echo "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager")"
+          echo "sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+      - name: Cache Godot editor and export templates
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/wrs2-godot/${{ env.GODOT_VERSION }}
+            ~/.local/share/godot/export_templates/${{ env.GODOT_VERSION }}.stable
+          key: godot-${{ env.GODOT_VERSION }}-${{ env.GODOT_STATUS }}-linux-x86_64-v1
+
+      - name: Download official Godot editor and export templates
+        run: |
+          set -euo pipefail
+          GODOT_DIR="$HOME/.cache/wrs2-godot/$GODOT_VERSION"
+          GODOT_BIN="$GODOT_DIR/Godot_v${GODOT_VERSION}-stable_linux.x86_64"
+          TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "$GODOT_DIR" "$TEMPLATE_DIR"
+
+          if [ ! -x "$GODOT_BIN" ]; then
+            curl -fL --retry 3 --output "$RUNNER_TEMP/godot-editor.zip" \
+              "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+            unzip -q -o "$RUNNER_TEMP/godot-editor.zip" -d "$GODOT_DIR"
+            chmod +x "$GODOT_BIN"
+          fi
+
+          if [ ! -f "$TEMPLATE_DIR/android_release.apk" ]; then
+            curl -fL --retry 3 --output "$RUNNER_TEMP/godot-templates.tpz" \
+              "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+            rm -rf "$RUNNER_TEMP/godot-templates"
+            mkdir -p "$RUNNER_TEMP/godot-templates"
+            unzip -q -o "$RUNNER_TEMP/godot-templates.tpz" -d "$RUNNER_TEMP/godot-templates"
+            cp -a "$RUNNER_TEMP/godot-templates/templates/." "$TEMPLATE_DIR/"
+          fi
+
+          "$GODOT_BIN" --headless --version
+          test -f "$TEMPLATE_DIR/android_release.apk"
+          echo "GODOT_BIN=$GODOT_BIN" >> "$GITHUB_ENV"
+
+      - name: Configure Godot Android SDK/JDK paths
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.config/godot"
+          # Let Godot create a valid editor-settings resource first.
+          "$GODOT_BIN" --headless --editor --path "$PROJECT_PATH" --quit >/dev/null 2>&1 || true
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          settings = Path.home() / ".config" / "godot" / "editor_settings-4.tres"
+          settings.parent.mkdir(parents=True, exist_ok=True)
+          text = settings.read_text(encoding="utf-8") if settings.exists() else ""
+          if "[resource]" not in text:
+              text = '[gd_resource type="EditorSettings" format=3]\n\n[resource]\n' + text
+          values = {
+              "export/android/android_sdk_path": os.environ.get("ANDROID_SDK_ROOT", ""),
+              "export/android/java_sdk_path": os.environ.get("JAVA_HOME", ""),
+          }
+          lines = text.splitlines()
+          seen = set()
+          output = []
+          for line in lines:
+              replaced = False
+              for key, value in values.items():
+                  if line.startswith(key + " ="):
+                      output.append(f'{key} = "{value}"')
+                      seen.add(key)
+                      replaced = True
+                      break
+              if not replaced:
+                  output.append(line)
+          insert_at = output.index("[resource]") + 1
+          for key, value in values.items():
+              if key not in seen:
+                  output.insert(insert_at, f'{key} = "{value}"')
+                  insert_at += 1
+          settings.write_text("\n".join(output) + "\n", encoding="utf-8")
+          print(f"Configured {settings}")
+          PY
+          grep -E 'export/android/(android_sdk_path|java_sdk_path)' "$HOME/.config/godot/editor_settings-4.tres"
+
+      # Alpha signing persistence: repository Secrets are the production-grade
+      # option, but until they exist Android refuses to update an installed
+      # app when every run mints a new certificate.  The fallback therefore
+      # restores one CI-generated keystore from a private Actions cache.
+      # The canonical cache is created by the first run on the default
+      # branch; feature branches can read default-branch caches.
+      - name: Restore persistent CI signing key cache
+        id: signing-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.config/wrs2-signing
+          key: wrs2-android-signing-v1
+          fail-on-cache-miss: false
+
+      - name: Prepare Android signing key (secret or persistent CI cache)
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          SIGNING_DIR="$HOME/.config/wrs2-signing"
+          mkdir -p "$SIGNING_DIR"
+          chmod 700 "$SIGNING_DIR"
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ]; then
+            SIGNING_MODE="persistent-secret"
+            KS="$RUNNER_TEMP/wrs2-release.jks"
+            echo "Using the persistent Android signing key from repository secrets"
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KS"
+            KS_PASS="$ANDROID_KEYSTORE_PASSWORD"
+          elif [ -s "$SIGNING_DIR/wrs2-release.jks" ] && [ -s "$SIGNING_DIR/password.txt" ]; then
+            SIGNING_MODE="persistent-ci-cache"
+            KS="$SIGNING_DIR/wrs2-release.jks"
+            KS_PASS="$(cat "$SIGNING_DIR/password.txt")"
+            echo "Using the persistent alpha signing key restored from the private Actions cache"
+          else
+            SIGNING_MODE="persistent-ci-cache-new"
+            KS="$SIGNING_DIR/wrs2-release.jks"
+            echo "Signing secrets/cache are absent; generating the persistent alpha CI key"
+            KS_PASS="$(openssl rand -base64 24)"
+            keytool -genkeypair -keystore "$KS" -alias wrs2 \
+              -keyalg RSA -keysize 4096 -validity 10000 \
+              -storepass "$KS_PASS" -keypass "$KS_PASS" \
+              -dname "CN=WRS-2, O=ProfitNiche"
+            printf '%s' "$KS_PASS" > "$SIGNING_DIR/password.txt"
+            chmod 600 "$KS" "$SIGNING_DIR/password.txt"
+          fi
+          echo "::add-mask::$KS_PASS"
+          echo "APK_SIGNING_MODE=$SIGNING_MODE" >> "$GITHUB_ENV"
+          echo "signing_mode=$SIGNING_MODE" >> "$GITHUB_OUTPUT"
+          echo "::notice title=APK signing mode::$SIGNING_MODE"
+          {
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_PATH=$KS"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_USER=wrs2"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=$KS_PASS"
+          } >> "$GITHUB_ENV"
+
+      - name: Save persistent CI signing key cache
+        if: steps.signing.outputs.signing_mode == 'persistent-ci-cache-new' && steps.signing-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.config/wrs2-signing
+          key: wrs2-android-signing-v1
+
+      - name: Import WRS-2 project and run strict source smoke test
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/wrs2-logs"
+          "$GODOT_BIN" --headless --path "$PROJECT_PATH" --import --quit \
+            2>&1 | tee "$RUNNER_TEMP/wrs2-logs/import.log"
+          timeout 120 "$GODOT_BIN" --headless --path "$PROJECT_PATH" \
+            -- --wrs2-smoke 2>&1 | tee "$RUNNER_TEMP/wrs2-logs/source-smoke.log"
+          grep -F "[wrs2-smoke] PASS" "$RUNNER_TEMP/wrs2-logs/source-smoke.log"
+          if grep -E "SCRIPT ERROR|\[native-smoke\] FAIL|WRS-2 world data is missing|WRS-2 world failed to build" "$RUNNER_TEMP/wrs2-logs/source-smoke.log"; then
+            echo "Native source smoke reported a fatal runtime problem" >&2
+            exit 1
+          fi
+
+      - name: Verify exported data pack without the source tree
+        run: |
+          set -euo pipefail
+          PACK_DIR="$RUNNER_TEMP/native-pack-test"
+          PACK_PATH="$PACK_DIR/WRS2.pck"
+          mkdir -p "$PACK_DIR"
+          "$GODOT_BIN" --headless --path "$PROJECT_PATH" \
+            --export-pack Android "$PACK_PATH" \
+            2>&1 | tee "$RUNNER_TEMP/wrs2-logs/export-pack.log"
+          test -s "$PACK_PATH"
+          (
+            cd "$PACK_DIR"
+            timeout 120 "$GODOT_BIN" --headless --main-pack ./WRS2.pck \
+              -- --wrs2-smoke
+          ) 2>&1 | tee "$RUNNER_TEMP/wrs2-logs/pack-smoke.log"
+          grep -F "[wrs2-smoke] PASS" "$RUNNER_TEMP/wrs2-logs/pack-smoke.log"
+          if grep -E "SCRIPT ERROR|\[native-smoke\] FAIL|WRS-2 world data is missing|WRS-2 world failed to build" "$RUNNER_TEMP/wrs2-logs/pack-smoke.log"; then
+            echo "Exported Godot pack is missing runtime data or reported a fatal problem" >&2
+            exit 1
+          fi
+
+      - name: Publish WRS-2 smoke diagnostics
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          log_dir = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "native-logs"
+          summary_path = Path(os.environ["GITHUB_STEP_SUMMARY"])
+          markers = (
+              "[wrs2] world build stats:",
+              "[native-smoke]",
+              "SCRIPT ERROR",
+              "ERROR:",
+              "WRS-2 world",
+              "WRS-2 GLB",
+              "WRS-2 texture is missing",
+              "WRS-2 model is missing",
+          )
+
+          def annotation_escape(value: str) -> str:
+              return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+          with summary_path.open("a", encoding="utf-8") as summary:
+              summary.write("\n## WRS-2 smoke diagnostics\n\n")
+              if not log_dir.exists():
+                  summary.write("No native smoke logs were produced.\n")
+              for log_path in sorted(log_dir.glob("*.log")):
+                  lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                  selected = [line for line in lines if any(marker in line for marker in markers)]
+                  if not selected:
+                      selected = lines[-40:]
+                  summary.write(f"### {log_path.name}\n\n```text\n")
+                  summary.write("\n".join(selected[-80:]))
+                  summary.write("\n```\n\n")
+                  for line in selected:
+                      if "[wrs2-smoke] FAIL" in line or "SCRIPT ERROR" in line or "WRS-2 world" in line:
+                          print(f"::error title=WRS-2 smoke {log_path.name}::{annotation_escape(line[:900])}")
+                      elif "[wrs2-smoke] PASS" in line or "[wrs2] world build stats:" in line:
+                          print(f"::notice title=WRS-2 smoke {log_path.name}::{annotation_escape(line[:900])}")
+          PY
+
+      - name: Export signed WRS-2 Android APK
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$APK_PATH")"
+          "$GODOT_BIN" --headless --path "$PROJECT_PATH" \
+            --export-release Android build/android/WRS2.apk
+          test -s "$APK_PATH"
+          ls -lh "$APK_PATH"
+
+      - name: Verify APK signature and Godot ARM64 library
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_SDK_ROOT/build-tools/35.0.0"
+          "$BT/apksigner" verify --verbose --print-certs "$APK_PATH" | tee "$RUNNER_TEMP/apksigner.txt"
+          CERT_SHA256="$(sed -n 's/.*certificate SHA-256 digest: //p' "$RUNNER_TEMP/apksigner.txt" | head -n 1)"
+          "$BT/aapt2" dump badging "$APK_PATH" | tee "$RUNNER_TEMP/apk-badging.txt"
+          PACKAGE_LINE="$(grep -m1 '^package:' "$RUNNER_TEMP/apk-badging.txt" || true)"
+          SDK_LINE="$(grep -m1 '^sdkVersion:' "$RUNNER_TEMP/apk-badging.txt" || true)"
+          NATIVE_CODE_LINE="$(grep -m1 '^native-code:' "$RUNNER_TEMP/apk-badging.txt" || true)"
+          echo "::notice title=APK install metadata::mode=${APK_SIGNING_MODE:-unknown} cert_sha256=$CERT_SHA256 $PACKAGE_LINE $SDK_LINE $NATIVE_CODE_LINE"
+          {
+            echo "## WRS-2 APK install metadata"
+            echo ""
+            echo "- Signing mode: ${APK_SIGNING_MODE:-unknown}"
+            echo "- Signer certificate SHA-256: $CERT_SHA256"
+            echo "- $PACKAGE_LINE"
+            echo "- $SDK_LINE"
+            echo "- $NATIVE_CODE_LINE"
+          } >> "$GITHUB_STEP_SUMMARY"
+          unzip -l "$APK_PATH" | tee "$RUNNER_TEMP/apk-contents.txt"
+          grep -F "lib/arm64-v8a/libgodot_android.so" "$RUNNER_TEMP/apk-contents.txt"
+          grep -Ei "snow_albedo|asphalt_albedo" "$RUNNER_TEMP/apk-contents.txt"
+          grep -Ei "engine_loop" "$RUNNER_TEMP/apk-contents.txt"
+          grep -Ei "mustang.*\.scn" "$RUNNER_TEMP/apk-contents.txt"
+          if grep -Ei "(^|/)(index\.html|capacitor|www/)" "$RUNNER_TEMP/apk-contents.txt"; then
+            echo "Unexpected web wrapper payload found in native APK" >&2
+            exit 1
+          fi
+          sha256sum "$APK_PATH"
+
+      - name: Upload WRS-2 APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WRS2-apk
+          path: ${{ env.APK_PATH }}
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Export Windows and Linux desktop builds
+        run: |
+          set -euo pipefail
+          TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          if ! ls "$TEMPLATE_DIR"/windows_release*.exe >/dev/null 2>&1 || ! ls "$TEMPLATE_DIR"/linux_release* >/dev/null 2>&1; then
+            curl -fL --retry 3 --output "$RUNNER_TEMP/godot-templates.tpz" \
+              "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+            rm -rf "$RUNNER_TEMP/godot-templates"
+            mkdir -p "$RUNNER_TEMP/godot-templates"
+            unzip -q -o "$RUNNER_TEMP/godot-templates.tpz" -d "$RUNNER_TEMP/godot-templates"
+            cp -a "$RUNNER_TEMP/godot-templates/templates/." "$TEMPLATE_DIR/"
+          fi
+          ls "$TEMPLATE_DIR"/windows_release*.exe
+          ls "$TEMPLATE_DIR"/linux_release*
+          mkdir -p "$(dirname "$WINDOWS_EXE")" "$(dirname "$LINUX_BIN")" "$RUNNER_TEMP/wrs2-logs"
+          "$GODOT_BIN" --headless --path "$PROJECT_PATH" \
+            --export-release Windows build/windows/WRS2.exe \
+            2>&1 | tee "$RUNNER_TEMP/wrs2-logs/export-windows.log"
+          "$GODOT_BIN" --headless --path "$PROJECT_PATH" \
+            --export-release Linux build/linux/WRS2.x86_64 \
+            2>&1 | tee "$RUNNER_TEMP/wrs2-logs/export-linux.log"
+          test -s "$WINDOWS_EXE"
+          test -s "$LINUX_BIN"
+          test "$(head -c 2 "$WINDOWS_EXE")" = "MZ"
+          chmod +x "$LINUX_BIN"
+          ls -lh "$WINDOWS_EXE" "$LINUX_BIN"
+
+      - name: Package WRS-2 desktop ZIPs (install-and-play)
+        run: |
+          set -euo pipefail
+          VER=$(grep -m1 'version/name=' winter/export_presets.cfg | sed 's/.*="//; s/"//')
+          cat > "$RUNNER_TEMP/PC-README.txt" <<EOF
+          WRS-2 ${VER} — зимняя дорога (ПК-версия, та же игра, что на телефоне)
+
+          ЗАПУСК
+          Windows: запустите WRS2.exe. Сборка не подписана, поэтому SmartScreen
+          может один раз показать предупреждение — «Подробнее» -> «Выполнить
+          в любом случае».
+          Linux: запустите WRS2.x86_64 (при необходимости: chmod +x WRS2.x86_64).
+
+          УПРАВЛЕНИЕ
+          W / стрелка вверх — газ, S / стрелка вниз — тормоз
+          A / D или стрелки влево-вправо — руль
+          SPACE — ручник (срыв задней оси)
+          T — включить/выключить режим дрифта
+          C — камера (погоня / капот / высокая), R — вернуть машину на дорогу
+          На телефоне: большой руль слева, газ и тормоз справа, круглая кнопка
+          дрифта между ними.
+
+          ТРЕБОВАНИЯ: 64-битная Windows 10/11 или Linux, видеокарта с Vulkan.
+          EOF
+          WRS-2 ${VER} — ПК-версия (та же игра, что на телефоне)
+
+          ЗАПУСК
+          Windows: запустите WRS2.exe. Сборка не подписана,
+          поэтому SmartScreen может один раз показать предупреждение —
+          «Подробнее» -> «Выполнить в любом случае».
+          Linux: запустите WRS2.x86_64 (при необходимости
+          выполните: chmod +x WRS2.x86_64).
+
+          УПРАВЛЕНИЕ
+          W/A/S/D или стрелки — газ/руль/тормоз
+          SPACE — ручник/дрифт (пешком — прыжок), SHIFT — нитро (N2O) / бег
+          F — выйти из машины / сесть обратно (пешком: джойстик мышью или WASD)
+          C — камера, T — время суток, R — сброс на дорогу
+          F11 — полный экран. Сенсорные кнопки на экране тоже нажимаются мышью.
+
+          ТРЕБОВАНИЯ: 64-битная Windows 10/11 или Linux, видеокарта с Vulkan.
+          EOF
+          cp "$RUNNER_TEMP/PC-README.txt" "winter/build/windows/PC-README.txt"
+          cp "$RUNNER_TEMP/PC-README.txt" "winter/build/linux/PC-README.txt"
+          (cd winter/build/windows && zip -9 -r "$GITHUB_WORKSPACE/WRS2-windows.zip" .)
+          (cd winter/build/linux && zip -9 -r "$GITHUB_WORKSPACE/WRS2-linux.zip" .)
+          ls -lh "$GITHUB_WORKSPACE"/WRS2-*.zip
+          sha256sum "$GITHUB_WORKSPACE"/WRS2-*.zip | tee "$RUNNER_TEMP/desktop-sha256.txt"
+          {
+            echo "## Native desktop builds"
+            echo ""
+            echo '```text'
+            cat "$RUNNER_TEMP/desktop-sha256.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Windows desktop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WRS2-windows
+          path: WRS2-windows.zip
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Upload Linux desktop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WRS2-linux
+          path: WRS2-linux.zip
+          retention-days: 90
+          if-no-files-found: error
+      - name: Publish direct-download release (APK + Windows + Linux)
+        # Same contract as the Nitches build: artifact downloads are ZIPs, a
+        # GitHub Release asset is served raw, and /releases/latest/download/<asset>
+        # only resolves assets that live in the single newest release. Each run
+        # therefore publishes one uniquely-tagged release holding all three
+        # assets, then prunes all but the three newest wrs2-* releases.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VER=$(grep -m1 'version/name=' winter/export_presets.cfg | sed 's/.*="//; s/"//')
+          TAG="wrs2-${VER}-${{ github.run_number }}"
+          for id in $(gh api "repos/${{ github.repository }}/releases?per_page=30" --jq '.[] | select(.draft and (.tag_name | startswith("wrs2-"))) | .id'); do
+            gh api -X DELETE "repos/${{ github.repository }}/releases/$id" || true
+          done
+          gh release create "$TAG" --draft \
+            --title "WRS-2 ${VER} — Android + Windows + Linux" \
+            --notes "Зимняя дорога WRS-2. Постоянные ссылки: APK — https://github.com/${{ github.repository }}/releases/latest/download/WRS2.apk ; Windows — https://github.com/${{ github.repository }}/releases/latest/download/WRS2-windows.zip ; Linux — https://github.com/${{ github.repository }}/releases/latest/download/WRS2-linux.zip" \
+            "${{ env.APK_PATH }}" \
+            WRS2-windows.zip \
+            WRS2-linux.zip
+          REL_ID=$(gh api "repos/${{ github.repository }}/releases?per_page=30" --jq ".[] | select(.tag_name==\"$TAG\" and .draft) | .id" | head -1)
+          test -n "$REL_ID"
+          gh api -X PATCH "repos/${{ github.repository }}/releases/$REL_ID" -F draft=false
+          gh api "repos/${{ github.repository }}/releases?per_page=30" \
+            --jq '[.[] | select(.tag_name | startswith("wrs2-"))] | .[3:] | .[].id' \
+            | while read -r old; do gh api -X DELETE "repos/${{ github.repository }}/releases/$old" || true; done

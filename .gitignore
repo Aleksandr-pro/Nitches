@@ -18,3 +18,10 @@ native/icon.svg.import
 # 0.3.37 tank conversion intermediate. The 24 MB upstream model.glb is a build
 # input for scripts/convert_tank_abrams.py; only the converted, rigged GLB ships.
 src/assets/models/vehicles/tank_m1_abrams_raw.glb
+
+# WRS-2: textures and audio are baked by winter/tools/*.py at build time.
+winter/assets/textures/
+winter/assets/audio/
+winter/build/
+winter/.godot/
+__pycache__/
