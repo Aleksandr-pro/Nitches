@@ -27,12 +27,15 @@ const REVERSE_RATIO := -3.10
 ## Forward gears, indexed 1..6.  Reverse is a separate flag, not a slot: with
 ## reverse in slot 0 every gear index was off by one, so gear 1 read the neutral
 ## ratio of 0.0 and the engine produced no force at all.
-const GEAR_RATIOS: PackedFloat32Array = [3.36, 2.19, 1.61, 1.28, 1.09, 0.89]
+const GEAR_RATIOS: PackedFloat32Array = [3.72, 2.28, 1.61, 1.24, 1.00, 0.83]
 const FINAL_DRIVE := 3.42
 const WHEEL_RADIUS := 0.34
 const IDLE_RPM := 850.0
 const REDLINE_RPM := 6800.0
 const SHIFT_UP_RPM := 6450.0
+## Fraction of the upshift point that actually triggers a shift; the box shifts
+## a little before the redline so the engine is never bounced off the limiter.
+const SHIFT_UP_FRACTION := 0.92
 const SHIFT_DOWN_RPM := 2100.0
 const ENGINE_INERTIA := 0.18
 
@@ -235,9 +238,9 @@ func _auto_shift() -> void:
 	var gear_rpm := wheel_rpm * absf(ratio)
 	if absf(_speed_mps) < 0.4:
 		return
-	if gear_rpm >= SHIFT_UP_RPM * 0.86 and _gear < GEAR_COUNT:
+	if gear_rpm >= SHIFT_UP_RPM * SHIFT_UP_FRACTION and _gear < GEAR_COUNT:
 		_set_gear(_gear + 1)
-	elif gear_rpm <= SHIFT_DOWN_RPM * 1.15 and _gear > 1:
+	elif gear_rpm <= SHIFT_DOWN_RPM * 1.25 and _gear > 1:
 		_set_gear(_gear - 1)
 
 
