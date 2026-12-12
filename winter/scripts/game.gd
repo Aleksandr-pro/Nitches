@@ -539,7 +539,11 @@ func _run_smoke() -> void:
 	if _smoke_failures.is_empty():
 		print("[wrs2-smoke] PASS ", JSON.stringify(report))
 	else:
-		print("[wrs2-smoke] FAIL ", JSON.stringify(report), " :: ", "; ".join(_smoke_failures))
+		print("[wrs2-smoke] FAIL ", JSON.stringify(report))
+		# One line per reason.  Joined with ";" the list was cut off by the CI
+		# annotation's message limit, so the first real cause was invisible.
+		for reason in _smoke_failures:
+			print("[wrs2-smoke] reason: ", reason)
 	# The smoke run must not linger: the CI harness is watching the exit code
 	# and the log line, so quit as soon as the verdict is printed.
 	await get_tree().process_frame

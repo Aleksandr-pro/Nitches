@@ -434,13 +434,17 @@ func _apply_tyre_forces(delta: float, forward: Vector3, up: Vector3,
 		var max_force := mu * wheel.normal_force
 
 		# --- longitudinal force ---------------------------------------------
-		# Simplified Pacejka: peaks around 10% slip then falls away, which is
-		# exactly the behaviour that makes wheelspin lose grip.
-		var long_curve := sin(1.9 * atan(9.0 * slip))
+		# Simplified Pacejka, F = sin(C atan(B slip)).
+		# The first constants (C 1.9, B 9.0) made the force collapse to 23% of
+		# peak at 300% slip, so a spinning rear wheel produced almost nothing
+		# and the car crawled. Real tyres lose about a third of their grip at
+		# full slip, not three quarters: C 1.65 / B 10 keeps 56% there, which is
+		# what lets a wheelspin still push the car.
+		var long_curve := sin(1.65 * atan(10.0 * slip))
 		var fx := long_curve * max_force
 
 		# --- lateral force ---------------------------------------------------
-		var lat_curve := -sin(1.55 * atan(8.5 * slip_angle))
+		var lat_curve := -sin(1.50 * atan(9.0 * slip_angle))
 		var fy := lat_curve * lateral_mu * wheel.normal_force
 
 		# --- friction circle -------------------------------------------------
@@ -463,7 +467,22 @@ func _apply_tyre_forces(delta: float, forward: Vector3, up: Vector3,
 		var drive_torque := 0.0
 		if drive_split[index] > 0.001:
 			drive_torque = _wheel_drive_torque() * drive_split[index]
+			# Traction control. Without it the rear wheels sat at 300% slip:
+			# the engine makes 6.7 kNm at the wheels in first, which is more
+			# than the tyres can ever transmit, so the car spun up and barely
+			# moved (29 km/h after 4 s of full throttle). A real car has this
+			# too; it is not a gameplay crutch, it is what makes the launch
+			# work. Drift mode loosens it so the rear can still break away.
+			var tc_limit := 0.55 if _drift_mode else 0.22
+			if slip > tc_limit:
+				var over := clampf((slip - tc_limit) / 0.85, 0.0, 1.0)
+				drive_torque *= 1.0 - over * 0.94
 		var brake_torque := _brake * MAX_BRAKE_TORQUE
+		# ABS: a locked wheel produces almost no lateral grip, so the car goes
+		# straight on. Release some brake torque when the wheel stops turning.
+		if slip < -0.55:
+			var lockup := clampf((-slip - 0.55) / 1.2, 0.0, 1.0)
+			brake_torque *= 1.0 - lockup * 0.85
 		if _handbrake and not wheel.front:
 			brake_torque += HANDBRAKE_TORQUE
 		# Tyre reaction: the force the tyre makes resists the wheel's rotation.
@@ -537,8 +556,13 @@ func _update_drivetrain(delta: float) -> void:
 	_speed_mps = linear_velocity.dot(-global_transform.basis.z)
 
 	var ratio: float = GEAR_RATIOS[_gear - 1]
-	# Engine speed follows the driven wheels through the gearbox.
-	var from_wheels := absf(wheel_speed) / (TAU * WHEEL_RADIUS) * 60.0 * FINAL_DRIVE * ratio
+	# Engine speed follows the driven wheels through the gearbox, but a
+	# wheelspin must not be allowed to spin the gearbox up on its own: that
+	# threw the box into 7th at 29 km/h. Cap the wheel speed used for shifting
+	# by what the car is actually doing, plus a little slip.
+	var ground_speed := absf(_speed_mps)
+	var shift_speed := minf(absf(wheel_speed), ground_speed * 1.8 + 0.6)
+	var from_wheels := shift_speed / (TAU * WHEEL_RADIUS) * 60.0 * FINAL_DRIVE * ratio
 	var target_rpm := clampf(from_wheels, IDLE_RPM, REDLINE_RPM)
 	# Clutch slip off the line: the engine flares while the car is still slow.
 	if absf(linear_velocity.length()) < 2.4:
@@ -548,7 +572,7 @@ func _update_drivetrain(delta: float) -> void:
 
 	_shift_cooldown = maxf(_shift_cooldown - delta, 0.0)
 	if _shift_cooldown <= 0.0:
-		_auto_shift(wheel_speed)
+		_auto_shift(shift_speed)
 
 
 func _auto_shift(wheel_speed: float) -> void:
