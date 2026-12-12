@@ -341,6 +341,14 @@ func _update_touch_telemetry() -> void:
 # --------------------------------------------------------------------------
 # Smoke test: proves the world, the physics and the HUD actually work
 # --------------------------------------------------------------------------
+## Strip the per-wheel array and the wheel material dump from a drive state so
+## the smoke verdict stays inside the CI annotation limit.
+func _compact_state(state: Dictionary) -> Dictionary:
+	var out := state.duplicate()
+	out.erase("wheels")
+	return out
+
+
 func _run_smoke() -> void:
 	_smoke_stage = "check-world"
 	print("[wrs2-smoke] stage ", _smoke_stage)
@@ -534,16 +542,17 @@ func _run_smoke() -> void:
 		"camera_modes": WRS2Camera.MODE_COUNT,
 		"body_y": body_y,
 		"road_y": road_y,
-		"state": drive_state,
+		"state": _compact_state(drive_state),
 	}
+	# Reasons first, and one per line: the CI annotation truncates long
+	# messages, and when the verdict line came first the actual cause was the
+	# part that got cut.
 	if _smoke_failures.is_empty():
 		print("[wrs2-smoke] PASS ", JSON.stringify(report))
 	else:
-		print("[wrs2-smoke] FAIL ", JSON.stringify(report))
-		# One line per reason.  Joined with ";" the list was cut off by the CI
-		# annotation's message limit, so the first real cause was invisible.
 		for reason in _smoke_failures:
 			print("[wrs2-smoke] reason: ", reason)
+		print("[wrs2-smoke] FAIL ", JSON.stringify(report))
 	# The smoke run must not linger: the CI harness is watching the exit code
 	# and the log line, so quit as soon as the verdict is printed.
 	await get_tree().process_frame
