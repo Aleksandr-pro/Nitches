@@ -22,7 +22,7 @@ signal surface_changed(surface: String)
 
 # ---------------------------------------------------------------- drivetrain
 const GEAR_COUNT := 6
-const GEAR_RATIOS := [-3.10, 0.0, 3.36, 2.19, 1.61, 1.28, 1.09]
+const GEAR_RATIOS: PackedFloat32Array = [-3.10, 0.0, 3.36, 2.19, 1.61, 1.28, 1.09]
 const FINAL_DRIVE := 3.42
 const WHEEL_RADIUS := 0.34
 const IDLE_RPM := 850.0
@@ -193,14 +193,15 @@ func _update_surfaces() -> void:
 
 func _update_drivetrain(delta: float) -> void:
 	var abs_speed := absf(_speed_mps)
-	var engine_rpm_from_wheels := (abs_speed / (TAU * WHEEL_RADIUS)) * 60.0 * FINAL_DRIVE * absf(GEAR_RATIOS[_gear])
+	var gear_ratio: float = GEAR_RATIOS[_gear]
+	var engine_rpm_from_wheels := (abs_speed / (TAU * WHEEL_RADIUS)) * 60.0 * FINAL_DRIVE * absf(gear_ratio)
 	var target_rpm := maxf(engine_rpm_from_wheels, IDLE_RPM)
 	# Clutch slip: below ~8 km/h the engine sits above the wheel speed.
 	if abs_speed < 2.2:
 		target_rpm = maxf(target_rpm, IDLE_RPM + _throttle * 2400.0)
 	_engine_load = lerpf(_engine_load, _throttle, clampf(delta * 9.0, 0.0, 1.0))
 	_rpm = lerpf(_rpm, target_rpm, clampf(delta * 11.0, 0.0, 1.0))
-	_wheel_spin = lerpf(_wheel_spin, absf(_speed_mps) / (TAU * WHEEL_RADIUS), clampf(delta * 2.0, 1.0))
+	_wheel_spin = lerpf(_wheel_spin, absf(_speed_mps) / (TAU * WHEEL_RADIUS), clampf(delta * 2.0, 0.0, 1.0))
 
 	_shift_cooldown = maxf(_shift_cooldown - delta, 0.0)
 	if _shift_cooldown <= 0.0:
@@ -235,7 +236,7 @@ func _engine_torque() -> float:
 func _apply_engine_force(_delta: float, forward: Vector3) -> void:
 	if _brake > 0.05 and _speed_mps > 0.5:
 		return
-	var ratio := GEAR_RATIOS[_gear]
+	var ratio: float = GEAR_RATIOS[_gear]
 	if absf(ratio) < 0.01:
 		return
 	var wheel_torque := _engine_torque() * _throttle * absf(ratio) * FINAL_DRIVE * 0.72
@@ -288,8 +289,8 @@ func _apply_steering_and_grip(delta: float, forward: Vector3, right: Vector3,
 	# Crucial detail: the correction is a FORCE, not a velocity rewrite, so a
 	# slide has inertia and the car can be caught rather than snapped straight.
 	var lateral_correction := -lateral_speed * rear_grip * 2400.0
-	lateral_correction = clampf(lateral_correction, -lateral_speed.abs() * MASS_KG / delta * 0.9,
-		lateral_speed.abs() * MASS_KG / delta * 0.9)
+	lateral_correction = clampf(lateral_correction, -absf(lateral_speed) * MASS_KG / delta * 0.9,
+		absf(lateral_speed) * MASS_KG / delta * 0.9)
 	apply_central_force(right * lateral_correction)
 
 	# Front axle resists rotation into the slide: this is what makes a drift

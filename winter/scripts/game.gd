@@ -281,7 +281,8 @@ func _update_camera(delta: float) -> void:
 		_camera_target = _camera_target.lerp(look_at_point, 1.0 - exp(-13.0 * delta))
 
 	# Speed FOV: subtle, otherwise it feels like a fish-eye at 150 km/h.
-	var speed_ratio := clampf(absf(_vehicle.get_drive_state().get("speed_kmh", 0.0)) / 170.0, 0.0, 1.0)
+	var speed_kmh := float(_vehicle.get_drive_state().get("speed_kmh", 0.0))
+	var speed_ratio := clampf(absf(speed_kmh) / 170.0, 0.0, 1.0)
 	_camera.fov = lerpf(_camera.fov, 72.0 + speed_ratio * 12.0, clampf(delta * 3.0, 0.0, 1.0))
 	_camera.global_position = _camera_position
 	if _camera_position.distance_to(_camera_target) > 0.05:
