@@ -341,7 +341,9 @@ jobs:
           # Godot stores game resources inside a packed archive in the APK, so
           # individual texture names are not listed by unzip. The pack itself is
           # verified below (and its own smoke run loads every resource).
-          grep -E "assets/" "$RUNNER_TEMP/apk-contents.txt" | head -5
+          # Listing only: with `set -o pipefail` a no-match grep would fail the
+          # step, so the listing is informational and never gates the build.
+          grep -E "assets/" "$RUNNER_TEMP/apk-contents.txt" | head -5 || true
           grep -Ei "mustang.*\.scn" "$RUNNER_TEMP/apk-contents.txt"
           if grep -Ei "(^|/)(index\.html|capacitor|www/)" "$RUNNER_TEMP/apk-contents.txt"; then
             echo "Unexpected web wrapper payload found in native APK" >&2
