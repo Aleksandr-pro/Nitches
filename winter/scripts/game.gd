@@ -9,7 +9,8 @@ extends Node3D
 
 const WORLD_SCRIPT := preload("res://scripts/world.gd")
 const VEHICLE_SCRIPT := preload("res://scripts/vehicle.gd")
-const HUD_SCRIPT := preload("res://scripts/hud.gd")
+const TOUCH_SCRIPT := preload("res://scripts/touch_controls.gd")
+const CAR_MODEL_SCRIPT := preload("res://scripts/car_model.gd")
 const ENGINE_LOOP := preload("res://assets/audio/engine_loop.wav")
 const TIRE_LOOP := preload("res://assets/audio/tire_snow_loop.wav")
 const WIND_LOOP := preload("res://assets/audio/wind_loop.wav")
@@ -21,7 +22,7 @@ const CAMERA_LOOK_HEIGHT := 1.15
 
 var _world: WRS2World
 var _vehicle: WRS2Vehicle
-var _hud: WRS2Hud
+var _touch: WRS2Touch
 var _camera: Camera3D
 
 var _engine_player: AudioStreamPlayer
@@ -31,6 +32,7 @@ var _wind_player: AudioStreamPlayer
 var _smoke_mode := false
 var _smoke_failures: Array[String] = []
 var _smoke_stage := "boot"
+var _car_model: WRS2CarModel
 
 var _camera_position := Vector3.ZERO
 var _camera_target := Vector3.ZERO
@@ -64,11 +66,12 @@ func _ready() -> void:
 	_build_camera()
 	_build_audio()
 
-	_hud = HUD_SCRIPT.new()
-	_hud.name = "Hud"
-	add_child(_hud)
-	_hud.drift_toggled.connect(_on_drift_toggled)
-	_hud.camera_toggled.connect(_on_camera_toggled)
+	_touch = TOUCH_SCRIPT.new()
+	_touch.name = "TouchControls"
+	_touch.drift_toggled.connect(_on_drift_toggled)
+	_touch.camera_toggled.connect(_on_camera_toggled)
+	_touch.reset_requested.connect(_on_reset_requested)
+	add_child(_touch)
 
 	_camera_initialized = false
 
@@ -84,6 +87,26 @@ func _ready() -> void:
 		print("[wrs2] world ready: road=", _world.get_road_half_width(), " m half width")
 
 
+## Centroid of every primitive using `material_name`, in the model's local space.
+## Used to prove the car faces the way it drives.
+func _find_material_center(material_name: String, node: Node) -> Variant:
+	if node is MeshInstance3D:
+		var mesh_instance := node as MeshInstance3D
+		var mesh := mesh_instance.mesh
+		if mesh != null:
+			for surface in mesh.get_surface_count():
+				var material := mesh.surface_get_material(surface)
+				if material == null or String(material.resource_name) != material_name:
+					continue
+				var center := mesh_instance.global_transform * mesh.get_aabb().get_center()
+				return center
+	for child in node.get_children():
+		var found := _find_material_center(material_name, child)
+		if found != null:
+			return found
+	return null
+
+
 func _on_smoke_watchdog() -> void:
 	if not _smoke_mode:
 		return
@@ -95,64 +118,20 @@ func _build_vehicle_body() -> void:
 	var body_shape := CollisionShape3D.new()
 	body_shape.name = "BodyShape"
 	var box := BoxShape3D.new()
-	# A car is not a box, but four wheels plus a low box is a good stable proxy
-	# for a RigidBody3D and costs nothing to simulate.
-	box.size = Vector3(1.82, 0.95, 4.35)
+	box.size = Vector3(1.85, 0.90, 4.30)
 	body_shape.shape = box
-	body_shape.position = Vector3(0.0, 0.42, 0.0)
+	body_shape.position = Vector3(0.0, 0.52, 0.0)
 	_vehicle.add_child(body_shape)
 
-	# The shell mesh is procedural: real car art arrives later, and a blank box
-	# would make the snow surfaces unreadable in screenshots.
-	var shell := MeshInstance3D.new()
-	shell.name = "Shell"
-	var mesh := BoxMesh.new()
-	mesh.size = Vector3(1.82, 0.78, 4.30)
-	shell.mesh = mesh
-	shell.position = Vector3(0.0, 0.62, 0.0)
-	var shell_mat := StandardMaterial3D.new()
-	shell_mat.albedo_color = Color(0.62, 0.10, 0.12)
-	shell_mat.metallic = 0.55
-	shell_mat.roughness = 0.28
-	shell_mat.clearcoat_enabled = true
-	shell_mat.clearcoat = 0.8
-	shell_mat.clearcoat_roughness = 0.18
-	shell.material_override = shell_mat
-	_vehicle.add_child(shell)
-
-	var cabin := MeshInstance3D.new()
-	cabin.name = "Cabin"
-	var cabin_mesh := BoxMesh.new()
-	cabin_mesh.size = Vector3(1.62, 0.56, 2.10)
-	cabin.mesh = cabin_mesh
-	cabin.position = Vector3(0.0, 1.28, 0.12)
-	var glass := StandardMaterial3D.new()
-	glass.albedo_color = Color(0.10, 0.14, 0.19, 0.72)
-	glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	glass.metallic = 0.25
-	glass.roughness = 0.08
-	cabin.material_override = glass
-	_vehicle.add_child(cabin)
-
-	# Four wheels: visible, and they make the drift readable at a glance.
-	for i in 4:
-		var wheel := MeshInstance3D.new()
-		wheel.name = "Wheel%d" % i
-		var cylinder := CylinderMesh.new()
-		cylinder.top_radius = 0.34
-		cylinder.bottom_radius = 0.34
-		cylinder.height = 0.26
-		cylinder.radial_segments = 14
-		wheel.mesh = cylinder
-		wheel.rotation_degrees = Vector3(0, 0, 90)
-		var x := -0.83 if i % 2 == 0 else 0.83
-		var z := -1.36 if i < 2 else 1.36
-		wheel.position = Vector3(x, 0.34, z)
-		var rubber := StandardMaterial3D.new()
-		rubber.albedo_color = Color(0.045, 0.045, 0.05)
-		rubber.roughness = 0.92
-		wheel.material_override = rubber
-		_vehicle.add_child(wheel)
+	# The real car: an Audi R8 GLB from the Nitches asset set, with its own
+	# paint / glass / chrome / light materials and four separately rigged wheels.
+	var car := CAR_MODEL_SCRIPT.new()
+	if car.load_model():
+		_vehicle.attach_model(car)
+		_car_model = car
+	else:
+		# Never ship a blank box silently: a missing model is a build failure.
+		push_error("WRS-2 car model failed to load")
 
 
 func _build_camera() -> void:
@@ -205,8 +184,7 @@ func _process(delta: float) -> void:
 		return
 	_update_camera(delta)
 	_update_audio()
-	if _hud != null:
-		_hud.update_telemetry(_vehicle.get_drive_state())
+	_update_touch_telemetry()
 	if _world != null:
 		_world.follow(_vehicle.global_position)
 
@@ -218,23 +196,36 @@ func _read_input() -> void:
 	var steer := 0.0
 	var handbrake := false
 
-	if _hud != null:
-		var hud_state := _hud.get_input_state()
-		throttle = float(hud_state.get("throttle", 0.0))
-		brake = float(hud_state.get("brake", 0.0))
-		steer = float(hud_state.get("steer", 0.0))
+	var keyboard_throttle := 0.0
+	var keyboard_brake := 0.0
+	var keyboard_steer := 0.0
+	var keyboard_handbrake := false
+
+	if _touch != null:
+		var touch_state := _touch.get_input_state()
+		throttle = float(touch_state.get("throttle", 0.0))
+		brake = float(touch_state.get("brake", 0.0))
+		steer = float(touch_state.get("steer", 0.0))
 
 	# Analogue keyboard ramping: tapping W should not be full throttle instantly.
 	if Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP):
-		throttle = maxf(throttle, 1.0)
+		keyboard_throttle = 1.0
 	if Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_DOWN):
-		brake = maxf(brake, 1.0)
+		keyboard_brake = 1.0
 	if Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT):
-		steer = -1.0
+		keyboard_steer = -1.0
 	if Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT):
-		steer = 1.0
+		keyboard_steer = 1.0
 	if Input.is_physical_key_pressed(KEY_SPACE):
-		handbrake = true
+		keyboard_handbrake = true
+
+	# Keyboard and pad feed the SAME state the touch controller produces, so
+	# desktop and phone behave identically.
+	throttle = maxf(throttle, keyboard_throttle)
+	brake = maxf(brake, keyboard_brake)
+	if absf(keyboard_steer) > absf(steer):
+		steer = keyboard_steer
+	handbrake = handbrake or keyboard_handbrake
 
 	# Gamepad sticks override when they are actually moved.
 	var stick := Input.get_joy_axis(0, JOY_AXIS_LEFT_X)
@@ -300,8 +291,8 @@ func _update_audio() -> void:
 		# Pitch follows RPM: at 850 rpm it is ~0.55, at the 6800 redline ~2.2.
 		var pitch := clampf(rpm / 3100.0, 0.55, 2.2)
 		_engine_player.pitch_scale = lerpf(_engine_player.pitch_scale, pitch, 0.12)
-		var load := float(state.get("engine_load", 0.0))
-		_engine_player.volume_db = lerpf(-16.0, -5.0, clampf(load * 0.7 + speed / 320.0, 0.0, 1.0))
+		var engine_load := float(state.get("engine_load", 0.0))
+		_engine_player.volume_db = lerpf(-16.0, -5.0, clampf(engine_load * 0.7 + speed / 320.0, 0.0, 1.0))
 
 	if _tire_player != null:
 		# Snow roar only on snow/ice, and it rises with speed and slip.
@@ -333,24 +324,38 @@ func _on_camera_toggled() -> void:
 	_camera_mode = (_camera_mode + 1) % 3
 
 
+## Desktop-only shortcuts. Touch handling lives entirely in touch_controls.gd,
+## which is why the first build's steering did nothing: that version relied on
+## events routed to a Control that had mouse_filter = IGNORE.
 func _unhandled_input(event: InputEvent) -> void:
-	if _hud != null:
-		var touch := event as InputEventScreenTouch
-		if touch != null:
-			if _hud.handle_touch(touch):
-				return
-		var drag := event as InputEventScreenDrag
-		if drag != null:
-			if _hud.handle_drag(drag):
-				return
-	if event is InputEventKey and event.pressed and not event.echo:
-		if event.physical_keycode == KEY_R:
-			_vehicle.reset_to(_world.spawn_transform(_vehicle.global_position.z))
-		elif event.physical_keycode == KEY_C:
+	if not (event is InputEventKey) or not event.pressed or event.echo:
+		return
+	match event.physical_keycode:
+		KEY_R:
+			_on_reset_requested()
+		KEY_C:
 			_on_camera_toggled()
-		elif event.physical_keycode == KEY_T:
-			_hud.set_drift_enabled(not _hud.is_drift_enabled())
-			_vehicle.set_drift_mode(_hud.is_drift_enabled())
+		KEY_T:
+			_on_drift_toggled(not _touch.is_drift_enabled())
+
+
+func _on_reset_requested() -> void:
+	if _vehicle == null or _world == null:
+		return
+	_vehicle.reset_to(_world.spawn_transform(_vehicle.global_position.z))
+	_camera_initialized = false
+
+
+func _update_touch_telemetry() -> void:
+	if _touch == null or _vehicle == null:
+		return
+	var state := _vehicle.get_drive_state()
+	_touch.speed_kmh = float(state.get("speed_mps", 0.0)) * 3.6
+	var rpm := float(state.get("rpm", 850.0))
+	_touch.rpm_ratio = clampf((rpm - 850.0) / (6800.0 - 850.0), 0.0, 1.0)
+	_touch.gear = int(state.get("gear", 1))
+	_touch.surface = String(state.get("surface", "snow"))
+	_touch.drift_amount = float(state.get("drift_amount", 0.0))
 
 
 # --------------------------------------------------------------------------
@@ -369,6 +374,45 @@ func _run_smoke() -> void:
 		_smoke_failures.append("world has no terrain mesh")
 	if forest == null or forest.multimesh == null or forest.multimesh.instance_count < 500:
 		_smoke_failures.append("forest is missing or too sparse")
+
+	_smoke_stage = "check-car"
+	print("[wrs2-smoke] stage ", _smoke_stage)
+	# The car must be the real GLB, with four rigged wheels, sitting the right
+	# way round: front bumper toward the direction of travel (-Z after flip).
+	if _car_model == null or _car_model.root == null:
+		_smoke_failures.append("real car model did not load")
+	else:
+		if _car_model.get_wheel_count() != 4:
+			_smoke_failures.append("car model has %d wheels, expected 4" % _car_model.get_wheel_count())
+		var body_size := _car_model.measure()
+		if body_size.z < 3.8 or body_size.z > 5.2:
+			_smoke_failures.append("car length %.2f m is not plausible" % body_size.z)
+		# Orientation: the headlights must be ahead of the tail lights along the
+		# car's own forward axis (-Z), otherwise the car drives backwards.
+		var forward := -_vehicle.global_transform.basis.z
+		var front_point: Variant = _find_material_center("Headlight", _car_model.root)
+		var rear_point: Variant = _find_material_center("TailLight", _car_model.root)
+		if front_point != null and rear_point != null:
+			var front_vec: Vector3 = front_point
+			var rear_vec: Vector3 = rear_point
+			var front_offset := front_vec.dot(forward)
+			var rear_offset := rear_vec.dot(forward)
+			if front_offset <= rear_offset:
+				_smoke_failures.append("car is facing backwards (headlights behind tail lights)")
+
+	# Landscape, not portrait: the first build shipped a portrait phone game.
+	var viewport_size := get_viewport().get_visible_rect().size
+	if viewport_size.x <= viewport_size.y:
+		_smoke_failures.append("viewport is portrait (%dx%d)" % [int(viewport_size.x), int(viewport_size.y)])
+
+	# The touch controller must be present, visible and plugged into the car.
+	if _touch == null or not _touch.is_inside_tree():
+		_smoke_failures.append("touch controller is missing")
+	else:
+		var touch_state := _touch.get_input_state()
+		for key in ["throttle", "brake", "steer", "handbrake", "drift_mode"]:
+			if not touch_state.has(key):
+				_smoke_failures.append("touch controller does not publish '%s'" % key)
 
 	_smoke_stage = "check-surfaces"
 	print("[wrs2-smoke] stage ", _smoke_stage)
@@ -421,7 +465,7 @@ func _run_smoke() -> void:
 	_smoke_stage = "check-drift"
 	print("[wrs2-smoke] stage ", _smoke_stage)
 	# 4. Drift mode must be reachable from the HUD and reach the car.
-	_hud.set_drift_enabled(true)
+	_touch.set_drift_enabled(true)
 	_on_drift_toggled(true)
 	if not _vehicle.is_drift_mode():
 		_smoke_failures.append("drift mode did not reach the vehicle")

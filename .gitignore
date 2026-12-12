@@ -25,3 +25,7 @@ winter/assets/audio/
 winter/build/
 winter/.godot/
 __pycache__/
+
+# WRS-2: the driveable car GLB is produced by winter/tools/stage_car.py from the
+# base64 copy (see the script for why it is not stored as a .glb).
+winter/assets/cars/car.glb

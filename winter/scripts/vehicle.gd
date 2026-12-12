@@ -40,7 +40,12 @@ const SHIFT_DOWN_RPM := 2100.0
 const ENGINE_INERTIA := 0.18
 
 # ------------------------------------------------------------------ chassis
-const MASS_KG := 1480.0
+const MASS_KG := 1560.0
+## Body extents are measured from the loaded GLB at runtime; these are the
+## fallback for the Audi R8 (4.43 x 1.25 x 1.97 m).
+var body_length := 4.43
+var body_width := 1.97
+var body_height := 1.25
 const WHEELBASE := 2.72
 const TRACK := 1.58
 ## Height of the centre of mass above the contact patch.
@@ -87,6 +92,8 @@ var _engine_load := 0.0
 var _airborne := false
 
 @onready var _visual: Node3D = get_node_or_null("Visual")
+
+var _car_model: WRS2CarModel
 
 ## The chassis is a box dragged along the road, so engine contact friction would
 ## fight the drivetrain directly: normal force is 14.5 kN and Godot's default
@@ -135,6 +142,25 @@ func is_drift_mode() -> bool:
 
 func set_visual_steer(angle: float) -> void:
 	_steer_angle = angle
+
+
+## Attaches the real car body and sizes the collider to it.
+func attach_model(model: WRS2CarModel) -> void:
+	_car_model = model
+	if _car_model == null or _car_model.root == null:
+		return
+	add_child(_car_model.root)
+	var size := _car_model.measure()
+	# measure() returns the rotated bounds: x = width, y = height, z = length.
+	body_width = maxf(size.x, 1.4)
+	body_height = maxf(size.y, 0.9)
+	body_length = maxf(size.z, 3.4)
+	var shape := get_node_or_null("BodyShape") as CollisionShape3D
+	if shape != null and shape.shape is BoxShape3D:
+		var box := shape.shape as BoxShape3D
+		# Slightly inset from the visual shell so the paint never clips scenery.
+		box.size = Vector3(body_width * 0.94, body_height * 0.72, body_length * 0.97)
+		shape.position = Vector3(0.0, body_height * 0.42, 0.0)
 
 
 # --------------------------------------------------------------------------
@@ -187,6 +213,10 @@ func _physics_process(delta: float) -> void:
 	_apply_steering_and_grip(delta, forward, right, velocity)
 	_apply_aero(delta, forward, speed)
 	_apply_ground_effects(delta)
+
+	if _car_model != null:
+		# Wheels roll with ground speed and the fronts turn with the input.
+		_car_model.update_wheels(delta, _speed_mps, clampf(_steer_angle / 0.52, -1.0, 1.0))
 
 
 func _update_surfaces() -> void:

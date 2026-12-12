@@ -22,7 +22,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GODOT_VERSION: '4.7.2'
+  GODOT_VERSION: '4.8'
   GODOT_STATUS: 'stable'
   PROJECT_PATH: winter
   APK_PATH: winter/build/android/WRS2.apk
@@ -41,15 +41,21 @@ jobs:
           lfs: false
           fetch-depth: 0
 
-      - name: Bake textures and audio
+      - name: Bake textures, audio and stage the car
         run: |
           set -euo pipefail
           python3 -m pip install --quiet numpy
+          # The car model must be a real GLB, not a Git LFS pointer.
+          python3 winter/tools/stage_car.py
           python3 winter/tools/generate_winter_textures.py
           python3 winter/tools/generate_winter_audio.py
           test -s winter/assets/textures/snow_albedo.png
           test -s winter/assets/textures/asphalt_albedo.png
           test -s winter/assets/audio/engine_loop.wav
+          test -s winter/assets/cars/car.glb
+          # 0x676C5446 is "glTF": proves the staged model is not an LFS pointer.
+          test "$(head -c 4 winter/assets/cars/car.glb | od -An -tx1 | tr -d ' \n')" = "676c5446"
+          ls -lh winter/assets/cars/car.glb
 
       - name: Setup Java 17 (required by the Godot Android toolchain)
         uses: actions/setup-java@v4
