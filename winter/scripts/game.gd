@@ -30,6 +30,7 @@ var _wind_player: AudioStreamPlayer
 
 var _smoke_mode := false
 var _smoke_failures: Array[String] = []
+var _smoke_stage := "boot"
 
 var _camera_position := Vector3.ZERO
 var _camera_target := Vector3.ZERO
@@ -42,9 +43,13 @@ var _last_surface := ""
 func _ready() -> void:
 	_smoke_mode = "--native-smoke" in OS.get_cmdline_user_args() or "--wrs2-smoke" in OS.get_cmdline_user_args()
 
+	_smoke_stage = "world-create"
+	print("[wrs2-smoke] stage ", _smoke_stage)
 	_world = WORLD_SCRIPT.new()
 	_world.name = "World"
 	add_child(_world)
+	_smoke_stage = "world-build"
+	print("[wrs2-smoke] stage ", _smoke_stage)
 	_world.build()
 
 	_vehicle = VEHICLE_SCRIPT.new()
@@ -54,6 +59,8 @@ func _ready() -> void:
 	add_child(_vehicle)
 	_vehicle.global_transform = _world.spawn_transform(SPAWN_Z)
 
+	_smoke_stage = "camera-audio"
+	print("[wrs2-smoke] stage ", _smoke_stage)
 	_build_camera()
 	_build_audio()
 
@@ -66,7 +73,22 @@ func _ready() -> void:
 	_camera_initialized = false
 
 	if _smoke_mode:
+		_smoke_stage = "smoke"
+		# Watchdog: whatever happens, the run terminates and says where it got
+		# stuck.  A CI harness that waits forever is worse than a failure.
+		var watchdog := get_tree().create_timer(75.0, true, false, true)
+		watchdog.timeout.connect(_on_smoke_watchdog)
 		_run_smoke()
+	else:
+		_smoke_stage = "play"
+		print("[wrs2] world ready: road=", _world.get_road_half_width(), " m half width")
+
+
+func _on_smoke_watchdog() -> void:
+	if not _smoke_mode:
+		return
+	print("[wrs2-smoke] FAIL watchdog: stuck at stage '", _smoke_stage, "'")
+	get_tree().quit(1)
 
 
 func _build_vehicle_body() -> void:
@@ -334,6 +356,8 @@ func _unhandled_input(event: InputEvent) -> void:
 # Smoke test: proves the world, the physics and the HUD actually work
 # --------------------------------------------------------------------------
 func _run_smoke() -> void:
+	_smoke_stage = "check-world"
+	print("[wrs2-smoke] stage ", _smoke_stage)
 	# 1. World exists with geometry either side of the road.
 	var road := _world.get_node_or_null("Road") as MeshInstance3D
 	var terrain := _world.get_node_or_null("Terrain") as MeshInstance3D
@@ -345,6 +369,8 @@ func _run_smoke() -> void:
 	if forest == null or forest.multimesh == null or forest.multimesh.instance_count < 500:
 		_smoke_failures.append("forest is missing or too sparse")
 
+	_smoke_stage = "check-surfaces"
+	print("[wrs2-smoke] stage ", _smoke_stage)
 	# 2. Surface zones must be distinct, and at least one of each must exist.
 	var surfaces := {}
 	for z in [-200.0, 600.0, 1200.0, 1800.0, 2300.0]:
@@ -354,6 +380,8 @@ func _run_smoke() -> void:
 		if not surfaces.has(required):
 			_smoke_failures.append("road never uses the '%s' surface" % required)
 
+	_smoke_stage = "check-physics"
+	print("[wrs2-smoke] stage ", _smoke_stage)
 	# 3. Physics: drive straight for 3 simulated seconds and confirm the car
 	#    moves, the gearbox climbs out of first, and no NaN creeps in.
 	var start := _vehicle.global_position
@@ -370,12 +398,16 @@ func _run_smoke() -> void:
 	if not is_finite(float(drive_state.get("rpm", 0.0))):
 		_smoke_failures.append("engine rpm became non-finite")
 
+	_smoke_stage = "check-drift"
+	print("[wrs2-smoke] stage ", _smoke_stage)
 	# 4. Drift mode must be reachable from the HUD and reach the car.
 	_hud.set_drift_enabled(true)
 	_on_drift_toggled(true)
 	if not _vehicle.is_drift_mode():
 		_smoke_failures.append("drift mode did not reach the vehicle")
 
+	_smoke_stage = "check-camera-audio"
+	print("[wrs2-smoke] stage ", _smoke_stage)
 	# 5. Camera and audio nodes must exist and be running.
 	if _camera == null or not _camera.is_inside_tree():
 		_smoke_failures.append("camera is missing")

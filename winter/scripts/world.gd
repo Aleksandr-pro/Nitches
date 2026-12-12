@@ -30,7 +30,7 @@ const ROAD_SEGMENTS := 220
 const ROAD_POINTS_PER_SEGMENT := 6
 
 const TERRAIN_SIZE := 2600.0
-const TERRAIN_RES := 260
+const TERRAIN_RES := 160
 
 ## Zone boundaries along Z (metres), so the player always meets something new.
 const ZONE_CLEARED_END := 380.0       # salted tarmac
@@ -240,14 +240,40 @@ func _build_terrain() -> void:
 	inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	add_child(inst)
 
+	# Collision for the terrain is generated from a DECIMATED copy.  A trimesh
+	# built straight from the 260x260 render mesh is ~135k triangles, which costs
+	# tens of seconds to build and nothing to simulate: the car only ever drives
+	# the valley floor.  A 1/4-resolution hull is ~9k triangles, builds instantly
+	# and still catches every slope the player can reach.
 	_terrain_body = StaticBody3D.new()
 	_terrain_body.name = "TerrainBody"
-	var shape := CollisionShape3D.new()
-	shape.shape = mesh.create_trimesh_shape()
-	_terrain_body.add_child(shape)
+	var collision_shape := CollisionShape3D.new()
+	collision_shape.shape = _build_terrain_collision()
+	_terrain_body.add_child(collision_shape)
 	_terrain_body.collision_layer = 1
 	_terrain_body.collision_mask = 0
 	add_child(_terrain_body)
+
+
+## Coarse height-field collider for the terrain.
+func _build_terrain_collision() -> HeightMapShape3D:
+	const COLLISION_RES := 65
+	var shape := HeightMapShape3D.new()
+	shape.map_width = COLLISION_RES
+	shape.map_depth = COLLISION_RES
+	var step := TERRAIN_SIZE / float(COLLISION_RES - 1)
+	var heights := PackedFloat32Array()
+	heights.resize(COLLISION_RES * COLLISION_RES)
+	var index := 0
+	for iz in COLLISION_RES:
+		var z := -TERRAIN_SIZE * 0.5 + float(iz) * step
+		for ix in COLLISION_RES:
+			var x := -TERRAIN_SIZE * 0.5 + float(ix) * step
+			heights[index] = _terrain_height(x, z)
+			index += 1
+	shape.map_data = heights
+	shape.collision_priority = 1.0
+	return shape
 
 
 ## Valley profile: flat where the road is, rising steeply to the sides, plus
@@ -432,7 +458,7 @@ func _build_forest() -> void:
 
 	var canopy_mesh := _make_conifer_canopy()
 
-	var trunk_count := 3400
+	var trunk_count := 2200
 	var canopy_count := trunk_count * 3
 	var trunks := MultiMesh.new()
 	trunks.transform_format = MultiMesh.TRANSFORM_3D

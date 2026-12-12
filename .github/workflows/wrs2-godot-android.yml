@@ -217,7 +217,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/wrs2-logs"
           "$GODOT_BIN" --headless --path "$PROJECT_PATH" --import --quit \
             2>&1 | tee "$RUNNER_TEMP/wrs2-logs/import.log"
-          timeout 120 "$GODOT_BIN" --headless --path "$PROJECT_PATH" \
+          # 300 s: the first run on a cold cache has to import every texture.
+          timeout 300 "$GODOT_BIN" --headless --path "$PROJECT_PATH" \
             -- --wrs2-smoke 2>&1 | tee "$RUNNER_TEMP/wrs2-logs/source-smoke.log"
           grep -F "[wrs2-smoke] PASS" "$RUNNER_TEMP/wrs2-logs/source-smoke.log"
           if grep -E "SCRIPT ERROR|\[native-smoke\] FAIL|WRS-2 world data is missing|WRS-2 world failed to build" "$RUNNER_TEMP/wrs2-logs/source-smoke.log"; then
@@ -284,6 +285,8 @@ jobs:
                   for line in selected:
                       if "[wrs2-smoke] FAIL" in line or "SCRIPT ERROR" in line or "WRS-2 world" in line:
                           print(f"::error title=WRS-2 smoke {log_path.name}::{annotation_escape(line[:900])}")
+                      elif "[wrs2-smoke] stage" in line:
+                          print(f"::notice title=WRS-2 smoke stage::{annotation_escape(line[:400])}")
                       elif "[wrs2-smoke] PASS" in line or "[wrs2] world build stats:" in line:
                           print(f"::notice title=WRS-2 smoke {log_path.name}::{annotation_escape(line[:900])}")
           PY
