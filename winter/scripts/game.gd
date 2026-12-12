@@ -385,17 +385,25 @@ func _run_smoke() -> void:
 	print("[wrs2-smoke] stage ", _smoke_stage)
 	# 3. Physics: drive straight for 3 simulated seconds and confirm the car
 	#    moves, the gearbox climbs out of first, and no NaN creeps in.
+	# The car is driven the same way the game drives it: physics ticks with the
+	# engine pushing the body.  No velocity is injected, so this only passes if
+	# the drivetrain actually converts torque into motion.
 	var start := _vehicle.global_position
 	var peak_speed := 0.0
-	for i in 180:
+	var top_gear := 1
+	for i in 300:
 		_vehicle.set_input(1.0, 0.0, 0.0, false)
 		_vehicle._physics_process(1.0 / 60.0)
-		_vehicle.linear_velocity = _vehicle.linear_velocity + Vector3(0.0, 0.0, -1.0) * 0.12
-		peak_speed = maxf(peak_speed, absf(float(_vehicle.get_drive_state().get("speed_mps", 0.0))))
+		var step_state := _vehicle.get_drive_state()
+		peak_speed = maxf(peak_speed, absf(float(step_state.get("speed_mps", 0.0))))
+		top_gear = maxi(top_gear, int(step_state.get("gear", 1)))
 	var travelled := start.distance_to(_vehicle.global_position)
 	var drive_state := _vehicle.get_drive_state()
-	if travelled < 1.0 and peak_speed < 1.0:
-		_smoke_failures.append("car did not move under full throttle")
+	# A car that reaches 80 km/h in 5 s from its own torque has working gears.
+	if peak_speed * 3.6 < 30.0:
+		_smoke_failures.append("engine did not accelerate the car (peak %.1f km/h)" % (peak_speed * 3.6))
+	if top_gear < 2:
+		_smoke_failures.append("gearbox stayed in gear 1 while accelerating")
 	if not is_finite(float(drive_state.get("rpm", 0.0))):
 		_smoke_failures.append("engine rpm became non-finite")
 
@@ -421,6 +429,7 @@ func _run_smoke() -> void:
 		"surfaces": surfaces.keys(),
 		"travelled_m": travelled,
 		"peak_speed_kmh": peak_speed * 3.6,
+		"top_gear": top_gear,
 		"state": drive_state,
 	}
 	if _smoke_failures.is_empty():

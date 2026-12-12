@@ -22,7 +22,12 @@ signal surface_changed(surface: String)
 
 # ---------------------------------------------------------------- drivetrain
 const GEAR_COUNT := 6
-const GEAR_RATIOS: PackedFloat32Array = [-3.10, 0.0, 3.36, 2.19, 1.61, 1.28, 1.09]
+## Reverse ratio; engaged by holding the brake at a standstill.
+const REVERSE_RATIO := -3.10
+## Forward gears, indexed 1..6.  Reverse is a separate flag, not a slot: with
+## reverse in slot 0 every gear index was off by one, so gear 1 read the neutral
+## ratio of 0.0 and the engine produced no force at all.
+const GEAR_RATIOS: PackedFloat32Array = [3.36, 2.19, 1.61, 1.28, 1.09, 0.89]
 const FINAL_DRIVE := 3.42
 const WHEEL_RADIUS := 0.34
 const IDLE_RPM := 850.0
@@ -193,8 +198,12 @@ func _update_surfaces() -> void:
 
 func _update_drivetrain(delta: float) -> void:
 	var abs_speed := absf(_speed_mps)
-	var gear_ratio: float = GEAR_RATIOS[_gear]
+	var gear_ratio: float = GEAR_RATIOS[_gear - 1]
 	var engine_rpm_from_wheels := (abs_speed / (TAU * WHEEL_RADIUS)) * 60.0 * FINAL_DRIVE * absf(gear_ratio)
+	# The box only sees a usable rev range once the car is rolling; below that
+	# the clutch slippage branch below takes over.
+	if engine_rpm_from_wheels > REDLINE_RPM:
+		engine_rpm_from_wheels = REDLINE_RPM
 	var target_rpm := maxf(engine_rpm_from_wheels, IDLE_RPM)
 	# Clutch slip: below ~8 km/h the engine sits above the wheel speed.
 	if abs_speed < 2.2:
@@ -209,13 +218,17 @@ func _update_drivetrain(delta: float) -> void:
 
 
 func _auto_shift() -> void:
-	if _gear <= 1:
-		if _rpm > SHIFT_UP_RPM * 0.55 and _throttle > 0.35 and absf(_speed_mps) > 1.0:
-			_set_gear(_gear + 1)
+	# Shift on the engine speed the WHEELS are asking for, not on the smoothed
+	# `_rpm` display value: the smoothing lags by a few frames and, in the first
+	# gear, left the box stuck at "1" all the way to 80 km/h.
+	var wheel_rpm := (absf(_speed_mps) / (TAU * WHEEL_RADIUS)) * 60.0 * FINAL_DRIVE
+	var ratio: float = GEAR_RATIOS[_gear - 1]
+	var gear_rpm := wheel_rpm * absf(ratio)
+	if absf(_speed_mps) < 0.4:
 		return
-	if _rpm >= SHIFT_UP_RPM and _gear < GEAR_COUNT:
+	if gear_rpm >= SHIFT_UP_RPM * 0.86 and _gear < GEAR_COUNT:
 		_set_gear(_gear + 1)
-	elif _rpm <= SHIFT_DOWN_RPM and _gear > 1:
+	elif gear_rpm <= SHIFT_DOWN_RPM * 1.15 and _gear > 1:
 		_set_gear(_gear - 1)
 
 
@@ -236,7 +249,7 @@ func _engine_torque() -> float:
 func _apply_engine_force(_delta: float, forward: Vector3) -> void:
 	if _brake > 0.05 and _speed_mps > 0.5:
 		return
-	var ratio: float = GEAR_RATIOS[_gear]
+	var ratio: float = GEAR_RATIOS[_gear - 1]
 	if absf(ratio) < 0.01:
 		return
 	var wheel_torque := _engine_torque() * _throttle * absf(ratio) * FINAL_DRIVE * 0.72

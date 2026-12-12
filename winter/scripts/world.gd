@@ -280,7 +280,6 @@ func _build_terrain_collision() -> HeightMapShape3D:
 			heights[index] = _terrain_height(x, z)
 			index += 1
 	shape.map_data = heights
-	shape.collision_priority = 1.0
 	return shape
 
 
