@@ -148,6 +148,15 @@ const RUT_WIDTH := 0.34
 const RUT_DRIFT := 0.16
 
 
+## How far the grooves have wandered sideways at arc length `s`, in metres.
+## Public because the tests need the same number the profile used: a groove
+## measured where the layout puts it on average is a groove measured 16 cm away.
+func rut_drift_at(s: float) -> float:
+	# 250 m period: ruts wander in and out over a section instead of running
+	# dead straight for 600 m, which is the one thing that looks fake.
+	return RUT_DRIFT * _noise_surface.get_noise_1d(s)
+
+
 ## Distance between the two grooves one car runs in.
 static func rut_spacing() -> float:
 	return RUT_WHEEL_HALF * 2.0
@@ -185,9 +194,7 @@ func rut_depth(biome: int, s: float, offset: float, half_width: float) -> float:
 	var depth: float = RUT_DEPTH[biome]
 	if depth <= 0.0:
 		return 0.0
-	# 250 m period: ruts wander in and out over a section instead of running
-	# dead straight for 600 m, which is the one thing that looks fake.
-	var drift := RUT_DRIFT * _noise_surface.get_noise_1d(s)
+	var drift := rut_drift_at(s)
 	var across := _distance_to_rut(offset, half_width, drift)
 	var in_rut := 1.0 - smoothstep(0.0, RUT_WIDTH, across)
 	# The ridge between the two wheel tracks of a lane: snow and slush pushed
@@ -236,7 +243,7 @@ func rut_sample(biome: int, s: float, offset: float, half_width: float) -> Dicti
 		return {}
 	if absf(offset) > half_width:
 		return {}
-	var drift := RUT_DRIFT * _noise_surface.get_noise_1d(s)
+	var drift := rut_drift_at(s)
 	var across := _distance_to_rut(offset, half_width, drift)
 	if across > RUT_WIDTH:
 		return {}
@@ -250,7 +257,11 @@ func rut_sample(biome: int, s: float, offset: float, half_width: float) -> Dicti
 			if absf(offset - groove) <= across + 0.0001:
 				nearest = offset - groove
 				across = absf(nearest)
-	return {"rut": 1.0 - smoothstep(0.0, RUT_WIDTH, across), "across": nearest}
+	return {
+		"rut": 1.0 - smoothstep(0.0, RUT_WIDTH, across),
+		"across": nearest,
+		"drift": drift,
+	}
 
 
 func biome_for_section(index: int) -> int:

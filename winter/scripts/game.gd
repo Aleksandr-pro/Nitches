@@ -509,8 +509,13 @@ func _smoke_ruts() -> void:
 	#    The stations the collision mesh actually has are what can be measured;
 	#    the grooves are laid out on them, so this is the real geometry and not a
 	#    sample between two triangles.
+	# The groove wanders, and the collider's station is fixed, so measure at THIS
+	# arc length's layout - drift included - and not at the average one. Three
+	# builds went on this: the collider was right and the test was asking about
+	# a groove that was 16 cm away at that point of the road.
 	var space := get_world_3d().direct_space_state
-	var hit_low := _ray_height(space, info, half_width, 0, spacing * 0.5)
+	var drift := _world.network.rut_drift_at(arc)
+	var hit_low := _ray_height(space, info, half_width, 0, lane + drift)
 	var hit_high := _ray_height(space, info, half_width, 1, lane)
 	if is_nan(hit_low) or is_nan(hit_high):
 		_smoke_failures.append("rut check: no collider under the road at 5 m")
@@ -522,10 +527,9 @@ func _smoke_ruts() -> void:
 				% ((expected - drop) * 100.0))
 	# 3. Does the world hand the tyres a rut at all?
 	var heading_here: float = info["heading"]
-	# The collider's station, not the layout's average: see the note above.
+	# At the groove this arc length actually has, wander included: see above.
 	var groove_point := point + Vector3(
-		cos(heading_here) * (half_width * 0.5), 0.1,
-		-sin(heading_here) * (half_width * 0.5))
+		cos(heading_here) * (lane + drift), 0.1, -sin(heading_here) * (lane + drift))
 	var sample := _world.rut_at(groove_point)
 	if sample.is_empty():
 		_smoke_failures.append("rut check: the world reports no rut on the carriageway")
