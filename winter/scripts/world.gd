@@ -252,6 +252,19 @@ func spawn_transform(section: int = 0, step: int = 0) -> Transform3D:
 	return network.spawn_transform(section, step)
 
 
+## Puts the car back on the road at the point nearest to `near`, keeping the
+## heading of the road there. Used by the fall-through rescue so a car that
+## glitches 400 m into a section is not teleported back to its start.
+func spawn_at(section: int, near: Vector3) -> Transform3D:
+	var info := network.nearest(near, section)
+	var step := 0
+	var resolved := section
+	if not info.is_empty():
+		step = int(info["step"])
+		resolved = int(info["section"])
+	return network.spawn_transform(resolved, step)
+
+
 func get_road_half_width() -> float:
 	return network.half_width_for_section(_hint_section)
 

@@ -184,11 +184,14 @@ var _spawn_trace := 0
 func _physics_process(_delta: float) -> void:
 	if _vehicle == null:
 		return
-	if _smoke_mode and _spawn_trace < 4:
+	if _smoke_mode:
 		_spawn_trace += 1
-		print("[wrs2-smoke] spawn trace frame %d: y=%.2f grounded=%d vy=%.2f"
-			% [_spawn_trace, _vehicle.global_position.y,
-				_vehicle.get_grounded_wheel_count(), _vehicle.linear_velocity.y])
+		# First frames prove the spawn is right; every 60th frame afterwards
+		# catches a slow descent, which a single early sample would miss.
+		if _spawn_trace <= 4 or _spawn_trace % 60 == 0:
+			print("[wrs2-smoke] spawn trace frame %d: y=%.2f grounded=%d vy=%.2f"
+				% [_spawn_trace, _vehicle.global_position.y,
+					_vehicle.get_grounded_wheel_count(), _vehicle.linear_velocity.y])
 	if not _smoke_mode:
 		_read_input()
 	# Keep the car from falling through the world if physics ever glitches. The
@@ -197,7 +200,10 @@ func _physics_process(_delta: float) -> void:
 	if _vehicle.global_position.y < _world.height_at(_vehicle.global_position) - 60.0:
 		var rescue_section := _world.network.section_for_position(
 			_vehicle.global_position, _world.get_hint_section())
-		_vehicle.reset_to(_world.spawn_transform(rescue_section, 0))
+		# Keep the car in the section it fell in: respawning at the start of the
+		# section would drop it 600 m backwards, and the streaming hint would
+		# then flap between two distant sections.
+		_vehicle.reset_to(_world.spawn_at(rescue_section, _vehicle.global_position))
 
 
 func _process(delta: float) -> void:
