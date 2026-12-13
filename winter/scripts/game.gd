@@ -460,11 +460,17 @@ func _frame_report() -> Dictionary:
 	}
 
 
-## Streaming must not leak: 20 km of driving, then compare what the tree holds
+## Streaming must not leak: 20 km of road, then compare what the tree holds
 ## before and after. Not RSS - a headless run cannot be told what the OS will
 ## reclaim, and a number that wanders by a megabyte says nothing. Node count,
 ## orphan count and the engine's own static memory are exact, cheap, and they
 ## catch the failure that matters: a section that is evicted but never freed.
+##
+## The car is moved along the road rather than driven. A car on snow reaches
+## about 50 km/h - 20 km would be six minutes of physics, longer than the whole
+## CI job - and the thing under test here is streaming, not the drivetrain. Every
+## step is a real teleport of the real car, so the game's own _process streams
+## exactly as it does in play.
 func _smoke_memory() -> void:
 	# Settle first: nodes freed by queue_free() before this point are reclaimed
 	# in the next frames, and counting them as leaked would make the test fail on
@@ -474,36 +480,33 @@ func _smoke_memory() -> void:
 	_world.set_forest_drain(true)
 	var before := _memory_snapshot()
 	var sections_before := _world.sections_evicted
-	var start := _vehicle.global_position
+	const STEP := 100.0
+	const DISTANCE := 20000.0
 	var travelled := 0.0
-	var last := start
-	# 20 km at ~130 km/h. The road is streamed, so this builds and throws away
-	# about thirty sections - the whole point of the exercise.
-	for i in 2100:
-		_vehicle.set_input(1.0, 0.0, _autopilot_steer(), false)
-		await get_tree().physics_frame
-		var now := _vehicle.global_position
-		travelled += last.distance_to(now)
-		last = now
-		# Drain the scenery queue on the frames of this loop too: it is part of
-		# streaming, and a leak in the forest queue would hide if the test skipped
-		# it. Tree building is switched back on for this stage - the physics run
-		# turned it off because those frames are not real ones, but these are.
-		_world.update_streaming(now)
-	_vehicle.set_input(0.0, 0.0, 0.0, false)
+	var steps := 0
+	while travelled < DISTANCE:
+		var section := int(floor(travelled / WRS2RoadNetwork.SECTION_LENGTH))
+		var within := travelled - float(section) * WRS2RoadNetwork.SECTION_LENGTH
+		var centre := _world.network.point_position_fraction(section, within)
+		_vehicle.global_position = centre + Vector3.UP * WRS2RoadNetwork.RESTING_HEIGHT
+		_vehicle.linear_velocity = Vector3.ZERO
+		_vehicle.angular_velocity = Vector3.ZERO
+		# Two frames: one for _process to stream, one for the scenery queue to
+		# drain. The world builds at most one section per frame, and a 100 m step
+		# never needs more than one.
+		await get_tree().process_frame
+		await get_tree().process_frame
+		travelled += STEP
+		steps += 1
 	for i in 3:
 		await get_tree().process_frame
 	var after := _memory_snapshot()
 	var sections_evicted := _world.sections_evicted - sections_before
-	print("[wrs2-smoke] memory: drove %.1f km, %d sections evicted, nodes %d -> %d, orphans %d -> %d, static %.1f -> %.1f MB"
-		% [travelled / 1000.0, sections_evicted,
+	print("[wrs2-smoke] memory: walked %.1f km in %d steps, %d sections evicted, nodes %d -> %d, orphans %d -> %d, static %.1f -> %.1f MB"
+		% [travelled / 1000.0, steps, sections_evicted,
 			int(before["nodes"]), int(after["nodes"]),
 			int(before["orphans"]), int(after["orphans"]),
 			float(before["static_mb"]), float(after["static_mb"])])
-	if travelled < 15000.0:
-		_smoke_failures.append(
-			"memory run covered only %.1f km, the car is not streaming the world"
-			% (travelled / 1000.0))
 	if sections_evicted < 20:
 		_smoke_failures.append(
 			"only %d sections were evicted in %.1f km - nothing was recycled"
@@ -1091,19 +1094,19 @@ func _run_smoke() -> void:
 	# Ruts: geometry, collider and tyres must describe the same groove, and a
 	# car left alone in one must hold its line without being steered.
 	# ------------------------------------------------------------------
+	_smoke_stage = "check-ruts"
+	print("[wrs2-smoke] stage ", _smoke_stage)
+	await _smoke_ruts()
+
 	# ------------------------------------------------------------------
 	# Memory: 20 km of streaming must leave nothing behind. The world builds and
 	# frees a section every few hundred metres; anything that keeps a reference
-	# turns a 60-second drive into a leak of a few MB per kilometre, and the game
-	# dies an hour later in a way that looks nothing like the cause.
+	# turns a drive into a leak of a few MB per kilometre, and the game dies an
+	# hour later in a way that looks nothing like the cause.
 	# ------------------------------------------------------------------
 	_smoke_stage = "check-memory"
 	print("[wrs2-smoke] stage ", _smoke_stage)
 	await _smoke_memory()
-
-	_smoke_stage = "check-ruts"
-	print("[wrs2-smoke] stage ", _smoke_stage)
-	await _smoke_ruts()
 
 	_smoke_stage = "check-drift"
 	print("[wrs2-smoke] stage ", _smoke_stage)
