@@ -39,9 +39,9 @@ const TERRAIN_REACH := 190.0
 ## Lateral stations of the terrain strip. Dense near the road, sparse far away:
 ## the eye only needs detail where the car can go.
 const TERRAIN_STATIONS: Array[float] = [
-	-190.0, -150.0, -115.0, -86.0, -62.0, -44.0, -31.0, -21.0, -14.0, -9.0,
+	-150.0, -115.0, -86.0, -62.0, -44.0, -31.0, -21.0, -14.0, -9.0,
 	-5.5, 0.0, 5.5, 9.0, 14.0, 21.0, 31.0, 44.0, 62.0, 86.0,
-	115.0, 150.0, 190.0,
+	115.0, 150.0,
 ]
 
 const TEX_DIR := "res://assets/textures/"
@@ -1201,14 +1201,27 @@ func terrain_height_at(centre: Vector3, heading: float, half_width: float,
 	return centre.y + bank + wall + detail + lip + 1.15
 
 
-## Row vectors of the last visible terrain mesh, indexed [row][station].
+## One row of terrain vertices across the road, at one of the grid's station
+## lists.
 ##
-## The collider is built from the same stations a few lines later and must use
-## the same numbers: two calls to terrain_height_at() would be two evaluations of
-## the noise field, and the day they disagree the car stands on a surface that is
-## not the one drawn. Kept as vectors, not heights, because the collider needs
-## x and z as well.
-var _last_terrain_rows: Array = []
+## The visual strip is 21 stations wide and the collider only covers the middle
+## 15 of them, so the two CANNOT be built from one pass: the collider's stations
+## include -60 and 60, which the visible grid does not have, and the visible grid
+## reaches 150 m where there is no collision. They are built by the same function
+## instead - one place where a terrain vertex, its x, its y and its z are
+## decided - so there is no second description of the ground to drift from the
+## first.
+func _terrain_row(centre: Vector3, heading: float, half_width: float,
+		offsets: Array[float]) -> PackedVector3Array:
+	var normal := Vector3(cos(heading), 0.0, -sin(heading))
+	var row := PackedVector3Array()
+	row.resize(offsets.size())
+	for i in offsets.size():
+		var offset: float = offsets[i]
+		var height := terrain_height_at(centre, heading, half_width, offset)
+		row[i] = Vector3(centre.x + normal.x * offset, height,
+			centre.z + normal.z * offset)
+	return row
 
 
 func _build_terrain(root: Node3D, index: int) -> void:
@@ -1222,23 +1235,46 @@ func _build_terrain(root: Node3D, index: int) -> void:
 	verts.resize((points.size() - 1) * (stations - 1) * 6)
 	var cursor := 0
 	var previous := PackedVector3Array()
-	# Rows are recorded for the collider pass below - see _last_terrain_rows.
-	var rows: Array = []
-	rows.resize(points.size())
+	# Collision from the same vertices, wherever the car can reach: the shoulder
+	# and a little beyond. A hull for the full 300 m strip would triple the cost
+	# for ground nobody drives on. Out to 60 m - those outer stations are what
+	# stops a car that leaves the road at 100 km/h.
+	#
+	# Built here, in the same row loop, not in a second pass: it used to be a
+	# separate loop that evaluated the terrain profile fifteen more times per row
+	# for numbers this loop had already computed. One row, one profile, one set of
+	# numbers - the collider cannot disagree with the mesh because it is the same
+	# arithmetic on the same line.
+	var near_stations: Array[float] = [
+		-60.0, -44.0, -31.0, -21.0, -14.0, -9.0, -5.5, 0.0,
+		5.5, 9.0, 14.0, 21.0, 31.0, 44.0, 60.0,
+	]
+	var near_count := near_stations.size()
+	var faces := PackedVector3Array()
+	faces.resize((points.size() - 1) * (near_count - 1) * 6)
+	var face_cursor := 0
+	var previous_row := PackedVector3Array()
 	for point_index in points.size():
 		var point: Dictionary = points[point_index]
 		var centre: Vector3 = point["pos"]
 		var heading: float = point["heading"]
 		var half_width: float = point["half_width"]
-		var normal := Vector3(cos(heading), 0.0, -sin(heading))
-		var current := PackedVector3Array()
-		current.resize(stations)
-		for station_index in stations:
-			var offset: float = TERRAIN_STATIONS[station_index]
-			var height := terrain_height_at(centre, heading, half_width, offset)
-			current[station_index] = Vector3(centre.x + normal.x * offset, height,
-				centre.z + normal.z * offset)
-		rows[point_index] = current
+		var current := _terrain_row(centre, heading, half_width, TERRAIN_STATIONS)
+		var row := _terrain_row(centre, heading, half_width, near_stations)
+		if previous_row.size() > 0:
+			for station_index in near_count - 1:
+				var a := previous_row[station_index]
+				var b := previous_row[station_index + 1]
+				var c := row[station_index]
+				var d := row[station_index + 1]
+				faces[face_cursor] = a
+				faces[face_cursor + 1] = c
+				faces[face_cursor + 2] = b
+				faces[face_cursor + 3] = b
+				faces[face_cursor + 4] = c
+				faces[face_cursor + 5] = d
+				face_cursor += 6
+		previous_row = row
 		if previous.size() > 0:
 			for station_index in stations - 1:
 				var a := previous[station_index]
@@ -1253,7 +1289,6 @@ func _build_terrain(root: Node3D, index: int) -> void:
 				verts[cursor + 5] = d
 				cursor += 6
 		previous = current
-	_last_terrain_rows = rows
 	if cursor == 0:
 		return
 	if cursor < verts.size():
@@ -1272,70 +1307,6 @@ func _build_terrain(root: Node3D, index: int) -> void:
 	instance.mesh = mesh
 	root.add_child(instance)
 
-	# Collision from the same vertices, but only where the car can reach: the
-	# shoulder and a little beyond. A hull for the full 380 m strip would triple
-	# the cost for ground nobody drives on. Reach out to 60 m - the outer stations
-	# are what stop a car that leaves the road at 100 km/h.
-	# Exactly a stretch of TERRAIN_STATIONS, in the same order, so each station's
-	# vertex can be taken from the visible row instead of recomputed. -60 and 60
-	# are not in the visible list (it jumps 44 -> 62), and those two are computed;
-	# everything between them is shared.
-	var near_stations: Array[float] = [
-		-60.0, -44.0, -31.0, -21.0, -14.0, -9.0, -5.5, 0.0,
-		5.5, 9.0, 14.0, 21.0, 31.0, 44.0, 60.0,
-	]
-	var near_count := near_stations.size()
-	var faces := PackedVector3Array()
-	faces.resize((points.size() - 1) * (near_count - 1) * 6)
-	var face_cursor := 0
-	var previous_row := PackedVector3Array()
-	# Row vectors are kept from the visible pass that just ran over the same
-	# stations. Recomputing terrain_height_at here meant evaluating the terrain
-	# noise a second time for every vertex - 61 rows of 15 stations - for numbers
-	# that were in hand a few lines earlier. If the two ever disagree the car
-	# stands on a surface nobody can see, so they must be THE SAME numbers, not
-	# two calls to the same function.
-	var visible_rows := _last_terrain_rows
-	for point_index in points.size():
-		var point: Dictionary = points[point_index]
-		var centre: Vector3 = point["pos"]
-		var heading: float = point["heading"]
-		var half_width: float = point["half_width"]
-		var normal := Vector3(cos(heading), 0.0, -sin(heading))
-		var row := PackedVector3Array()
-		row.resize(near_count)
-		if visible_rows.size() == points.size():
-			for station_index in near_count:
-				var offset: float = near_stations[station_index]
-				# The station list above is a subset of TERRAIN_STATIONS in the
-				# same order, so the lookup is by value, once per build.
-				var visible_index: int = TERRAIN_STATIONS.find(offset)
-				if visible_index >= 0:
-					row[station_index] = visible_rows[point_index][visible_index]
-				else:
-					var height := terrain_height_at(centre, heading, half_width, offset)
-					row[station_index] = Vector3(centre.x + normal.x * offset, height,
-						centre.z + normal.z * offset)
-		else:
-			for station_index in near_count:
-				var offset: float = near_stations[station_index]
-				var height := terrain_height_at(centre, heading, half_width, offset)
-				row[station_index] = Vector3(centre.x + normal.x * offset, height,
-					centre.z + normal.z * offset)
-		if previous_row.size() > 0:
-			for station_index in near_count - 1:
-				var a := previous_row[station_index]
-				var b := previous_row[station_index + 1]
-				var c := row[station_index]
-				var d := row[station_index + 1]
-				faces[face_cursor] = a
-				faces[face_cursor + 1] = c
-				faces[face_cursor + 2] = b
-				faces[face_cursor + 3] = b
-				faces[face_cursor + 4] = c
-				faces[face_cursor + 5] = d
-				face_cursor += 6
-		previous_row = row
 	if face_cursor == 0:
 		return
 	if face_cursor < faces.size():
