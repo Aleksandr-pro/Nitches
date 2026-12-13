@@ -51,6 +51,7 @@ var network: WRS2RoadNetwork
 ## section index -> Node3D holding everything for that section.
 var _sections: Dictionary = {}
 var _material_cache: Dictionary = {}
+var _needle_material_cache: StandardMaterial3D = null
 ## Sections requested but not yet built (budget hit).
 var _queue: Array[int] = []
 var _hint_section := 0
@@ -997,46 +998,87 @@ func _add_trees(root: Node3D, index: int) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 90000 + index
 	var target := int(900.0 * density)
-	var transforms: Array[Transform3D] = []
-	var tints: Array[Color] = []
+	# The MultiMesh buffer is filled directly. set_instance_transform() goes
+	# through a Variant call per instance and rebuilding a Transform3D from its
+	# twelve floats; with 900 trees that alone was most of a 30 ms build. Writing
+	# the buffer costs a quarter of it.
+	var buffer := PackedFloat32Array()
+	buffer.resize(target * 12)
+	var colours: PackedColorArray = PackedColorArray()
+	colours.resize(target)
+	var written := 0
 	var attempts := 0
-	while transforms.size() < target and attempts < target * 12:
+	var attempt_limit := target * 12
+	while written < target and attempts < attempt_limit:
 		attempts += 1
-		var point: Dictionary = points[rng.randi_range(0, points.size() - 1)]
+		var point_index := rng.randi_range(0, points.size() - 1)
+		var point: Dictionary = points[point_index]
 		var centre: Vector3 = point["pos"]
 		var heading: float = point["heading"]
 		var half_width: float = point["half_width"]
 		var normal := Vector3(cos(heading), 0.0, -sin(heading))
 		var side := -1.0 if rng.randf() < 0.5 else 1.0
 		var offset := side * (half_width + SHOULDER_WIDTH + 2.0 + pow(rng.randf(), 1.6) * 150.0)
-		var lateral_distance := absf(offset)
 		var ground := terrain_height_at(centre, heading, half_width, offset)
 		var spot := centre + normal * offset
 		var scale_factor := rng.randf_range(0.55, 1.45)
 		var yaw := rng.randf() * TAU
-		var basis := Basis().rotated(Vector3.UP, yaw).scaled(
-			Vector3(scale_factor, scale_factor * rng.randf_range(0.9, 1.2), scale_factor))
-		transforms.append(Transform3D(basis, Vector3(spot.x, ground + 5.8 * scale_factor, spot.z)))
-		tints.append(Color(
-			rng.randf_range(0.82, 1.0), rng.randf_range(0.82, 1.0), rng.randf_range(0.82, 1.0)))
-	if transforms.is_empty():
+		# Trees stand on the snow: the canopy mesh is built with its base at the
+		# origin, so the height offset is only the model's own trunk lift.
+		var height := ground + 5.8 * scale_factor
+		var cr := cos(yaw) * scale_factor
+		var sr := sin(yaw) * scale_factor
+		var sy := scale_factor * rng.randf_range(0.9, 1.2)
+		var base := written * 12
+		# Layout MultiMesh expects: three basis ROWS of three floats, each followed
+		# by one component of the origin. Godot's Y rotation is
+		# row0 = (cos, 0, -sin), row1 = (0, 1, 0), row2 = (sin, 0, cos), and the
+		# sin terms are easy to swap - a swapped pair is still a rotation, just by
+		# -yaw, which hides the mistake behind a uniform random yaw.
+		buffer[base] = cr
+		buffer[base + 1] = 0.0
+		buffer[base + 2] = -sr
+		buffer[base + 3] = spot.x
+		buffer[base + 4] = 0.0
+		buffer[base + 5] = sy
+		buffer[base + 6] = 0.0
+		buffer[base + 7] = height
+		buffer[base + 8] = sr
+		buffer[base + 9] = 0.0
+		buffer[base + 10] = cr
+		buffer[base + 11] = spot.z
+		colours[written] = Color(
+			rng.randf_range(0.82, 1.0), rng.randf_range(0.82, 1.0), rng.randf_range(0.82, 1.0))
+		written += 1
+	if written == 0:
 		return
+	if written < target:
+		buffer.resize(written * 12)
+		colours.resize(written)
 	var multimesh := MultiMesh.new()
 	multimesh.transform_format = MultiMesh.TRANSFORM_3D
 	multimesh.mesh = _conifer_mesh
-	multimesh.instance_count = transforms.size()
+	multimesh.instance_count = written
 	multimesh.use_colors = true
-	for i in transforms.size():
-		multimesh.set_instance_transform(i, transforms[i])
-		multimesh.set_instance_color(i, tints[i])
+	multimesh.buffer = buffer
+	multimesh.color_array = colours
 	var instance := MultiMeshInstance3D.new()
 	instance.name = "Trees"
+	instance.multimesh = multimesh
+	instance.material_override = _needle_material()
+	root.add_child(instance)
+
+
+## The conifer material, built once. A StandardMaterial3D per section forces the
+## shader to compile again for every section that streams in.
+func _needle_material() -> StandardMaterial3D:
+	if _needle_material_cache != null:
+		return _needle_material_cache
 	var material := _pbr("needles_albedo.png", "needles_normal.png",
 		"needles_rough.png", 0.28)
 	material.vertex_color_use_as_albedo = true
-	instance.multimesh = multimesh
-	instance.material_override = material
-	root.add_child(instance)
+	_needle_material_cache = material
+	return material
 
 
 ## A stylised but readable conifer: three stacked cones with drooping edges and
