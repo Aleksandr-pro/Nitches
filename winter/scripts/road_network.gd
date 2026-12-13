@@ -339,6 +339,25 @@ func nearest(world_position: Vector3, hint_section: int = 0) -> Dictionary:
 	return best
 
 
+## Cheap integer key for a surface, for the mesh painter's hot loop. String
+## comparison in the inner loop of 2440 triangles per section showed up in the
+## build time; an int does not.
+func surface_key_for_lateral(biome: int, lateral: float, world_position: Vector3) -> int:
+	match biome:
+		Biome.PASS:
+			if _noise_surface.get_noise_2d(world_position.x, world_position.z) < -0.15:
+				return 3
+			return 2 if lateral > 0.35 else 3
+		Biome.LAKE:
+			return 3
+		Biome.VILLAGE:
+			return 0 if lateral < 0.62 else 1
+		Biome.FIELDS:
+			return 1
+		_:
+			return 1 if lateral < 0.55 else 2
+
+
 ## Surface for a known biome at a known lateral position, 0..1 across the road.
 ##
 ## Separate from surface_at() because the road painter calls this 413 times per

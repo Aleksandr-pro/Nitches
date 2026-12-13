@@ -532,18 +532,22 @@ func _build_road(root: Node3D, index: int) -> void:
 	# reallocate as they grow; on a section that is 2160 vertices it alone cost
 	# most of a 50 ms build. Packed arrays are appended in a tight loop and the
 	# mesh is created in one call at the end.
-	var verts: Dictionary = {}
-	var norms: Dictionary = {}
-	var uvs: Dictionary = {}
-	for surface in ROAD_SURFACES:
-		verts[surface] = PackedVector3Array()
-		norms[surface] = PackedVector3Array()
-		uvs[surface] = PackedVector2Array()
+	# Arrays indexed by surface key (0 asphalt, 1 snow, 2 slush, 3 ice, 4 shoulder),
+	# matching ROAD_SURFACES and surface_key_for_lateral(). Indexed arrays beat a
+	# Dictionary lookup with a String key in a loop that runs 2440 times.
+	var surface_count := ROAD_SURFACES.size()
+	var verts: Array[PackedVector3Array] = []
+	var norms: Array[PackedVector3Array] = []
+	var uvs: Array[PackedVector2Array] = []
+	for i in surface_count:
+		verts.append(PackedVector3Array())
+		norms.append(PackedVector3Array())
+		uvs.append(PackedVector2Array())
 
 	var station_count := LANE_STATIONS.size()
 	var previous: PackedVector3Array = PackedVector3Array()
 	var previous_normals: PackedVector3Array = PackedVector3Array()
-	var previous_surfaces: Array[String] = []
+	var previous_surfaces: PackedInt32Array = PackedInt32Array()
 	for point_index in points.size():
 		var point: Dictionary = points[point_index]
 		var centre: Vector3 = point["pos"]
@@ -555,7 +559,8 @@ func _build_road(root: Node3D, index: int) -> void:
 		var forward := Vector3(sin(heading), 0.0, cos(heading))
 		var current := PackedVector3Array()
 		var current_normals := PackedVector3Array()
-		var surfaces: Array[String] = []
+		var surfaces: PackedInt32Array = PackedInt32Array()
+		surfaces.resize(station_count)
 		current.resize(station_count)
 		current_normals.resize(station_count)
 		for station_index in station_count:
@@ -565,23 +570,23 @@ func _build_road(root: Node3D, index: int) -> void:
 			# exactly like a real carriageway. The shoulder station is the
 			# ploughed bank and sits 30 cm higher.
 			var lift := -0.028 * absf(offset)
-			var surface := network.surface_for_lateral(
-				biome, absf(unit), centre + normal * offset, false)
+			var key := network.surface_key_for_lateral(
+				biome, absf(unit), centre + normal * offset)
 			if station_index == 0 or station_index == station_count - 1:
-				surface = "shoulder"
+				key = 4
 				lift += 0.30
 			current[station_index] = centre + normal * offset + Vector3.UP * lift
 			# Analytic normal: perpendicular to both the lateral direction and
 			# the road's own tangent, so no normal pass is needed at all.
 			var lateral := normal + Vector3.UP * (0.028 * signf(offset) / maxf(half_width, 0.1))
 			current_normals[station_index] = lateral.cross(forward).normalized()
-			surfaces.append(surface)
+			surfaces[station_index] = key
 		if previous.size() > 0:
 			for station_index in station_count - 1:
-				var surface: String = previous_surfaces[station_index]
-				var v: PackedVector3Array = verts[surface]
-				var n: PackedVector3Array = norms[surface]
-				var u: PackedVector2Array = uvs[surface]
+				var key: int = previous_surfaces[station_index]
+				var v: PackedVector3Array = verts[key]
+				var n: PackedVector3Array = norms[key]
+				var u: PackedVector2Array = uvs[key]
 				var a: Vector3 = previous[station_index]
 				var b: Vector3 = previous[station_index + 1]
 				var c: Vector3 = current[station_index]
@@ -617,15 +622,16 @@ func _build_road(root: Node3D, index: int) -> void:
 		previous_surfaces = surfaces
 
 	var mesh := ArrayMesh.new()
-	for surface in ROAD_SURFACES:
-		var v: PackedVector3Array = verts[surface]
+	for key in surface_count:
+		var v: PackedVector3Array = verts[key]
 		if v.is_empty():
 			continue
+		var surface: String = ROAD_SURFACES[key]
 		var arrays: Array = []
 		arrays.resize(Mesh.ARRAY_MAX)
 		arrays[Mesh.ARRAY_VERTEX] = v
-		arrays[Mesh.ARRAY_NORMAL] = norms[surface]
-		arrays[Mesh.ARRAY_TEX_UV] = uvs[surface]
+		arrays[Mesh.ARRAY_NORMAL] = norms[key]
+		arrays[Mesh.ARRAY_TEX_UV] = uvs[key]
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 		mesh.surface_set_material(mesh.get_surface_count() - 1, _road_material(surface))
 
