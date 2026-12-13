@@ -948,7 +948,7 @@ func _add_reflector_posts(root: Node3D, index: int) -> void:
 	body.name = "Posts"
 	body.collision_layer = 1
 	body.collision_mask = 0
-	var buffer := PackedFloat32Array()
+	var plain: Array = []
 	var section_start := network.point_position(index, 0)
 	var shapes_made := 0
 	for point_index in points.size():
@@ -965,7 +965,7 @@ func _add_reflector_posts(root: Node3D, index: int) -> void:
 			var offset: float = side * (half_width + SHOULDER_WIDTH * 0.55)
 			var origin := centre + normal * offset + Vector3.UP * 0.42
 			# Identity basis: three rows, each followed by one origin component.
-			buffer.append_array([1.0, 0.0, 0.0, origin.x,
+			plain.append_array([1.0, 0.0, 0.0, origin.x,
 				0.0, 1.0, 0.0, origin.y,
 				0.0, 0.0, 1.0, origin.z])
 			# Only the near posts get a collider; the rest are scenery.
@@ -975,8 +975,9 @@ func _add_reflector_posts(root: Node3D, index: int) -> void:
 				shape.position = origin
 				body.add_child(shape)
 				shapes_made += 1
-	if buffer.is_empty():
+	if plain.is_empty():
 		return
+	var buffer := PackedFloat32Array(plain)
 	var multimesh := MultiMesh.new()
 	multimesh.transform_format = MultiMesh.TRANSFORM_3D
 	multimesh.mesh = _post_mesh
@@ -1009,8 +1010,13 @@ func _add_trees(root: Node3D, index: int) -> void:
 	# through a Variant call per instance and rebuilding a Transform3D from its
 	# twelve floats; with 900 trees that alone was most of a 30 ms build. Writing
 	# the buffer costs a quarter of it.
-	var buffer := PackedFloat32Array()
-	buffer.resize(target * 12)
+	# A plain Array, not a PackedFloat32Array. Indexed writes into a packed array
+	# go through bounds checks and copy-on-write per element: 12 per tree times
+	# 900 trees was ~10 800 slow operations and most of the 18 ms this took. A
+	# plain Array assigns in constant time, and the whole thing is converted to a
+	# packed buffer once, in C++.
+	var plain: Array = []
+	plain.resize(target * 12, 0.0)
 	var colours: PackedColorArray = PackedColorArray()
 	colours.resize(target)
 	var written := 0
@@ -1036,32 +1042,24 @@ func _add_trees(root: Node3D, index: int) -> void:
 		var cr := cos(yaw) * scale_factor
 		var sr := sin(yaw) * scale_factor
 		var sy := scale_factor * rng.randf_range(0.9, 1.2)
-		var base := written * 12
-		# Layout MultiMesh expects: three basis ROWS of three floats, each followed
-		# by one component of the origin. Godot's Y rotation is
-		# row0 = (cos, 0, -sin), row1 = (0, 1, 0), row2 = (sin, 0, cos), and the
-		# sin terms are easy to swap - a swapped pair is still a rotation, just by
-		# -yaw, which hides the mistake behind a uniform random yaw.
-		buffer[base] = cr
-		buffer[base + 1] = 0.0
-		buffer[base + 2] = -sr
-		buffer[base + 3] = spot.x
-		buffer[base + 4] = 0.0
-		buffer[base + 5] = sy
-		buffer[base + 6] = 0.0
-		buffer[base + 7] = height
-		buffer[base + 8] = sr
-		buffer[base + 9] = 0.0
-		buffer[base + 10] = cr
-		buffer[base + 11] = spot.z
+		# One Transform3D per tree, appended in one call. Twelve indexed writes per
+		# instance was the other half of the cost.
+		var xform := Transform3D(Basis(Vector3(cr, 0.0, -sr), Vector3(0.0, sy, 0.0),
+			Vector3(sr, 0.0, cr)), Vector3(spot.x, height, spot.z))
+		plain.append_array([
+			xform.basis.x.x, xform.basis.x.y, xform.basis.x.z, xform.origin.x,
+			xform.basis.y.x, xform.basis.y.y, xform.basis.y.z, xform.origin.y,
+			xform.basis.z.x, xform.basis.z.y, xform.basis.z.z, xform.origin.z,
+		])
 		colours[written] = Color(
 			rng.randf_range(0.82, 1.0), rng.randf_range(0.82, 1.0), rng.randf_range(0.82, 1.0))
 		written += 1
 	if written == 0:
 		return
+	plain.resize(written * 12)
 	if written < target:
-		buffer.resize(written * 12)
 		colours.resize(written)
+	var buffer := PackedFloat32Array(plain)
 	var multimesh := MultiMesh.new()
 	multimesh.transform_format = MultiMesh.TRANSFORM_3D
 	multimesh.mesh = _conifer_mesh
