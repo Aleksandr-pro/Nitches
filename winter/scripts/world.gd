@@ -825,10 +825,11 @@ const LANE_STATIONS: Array[float] = [
 ## a finite difference of the same function the vertices use, so the shading
 ## cannot disagree with the shape. Only the rut, not the crown - the crown's
 ## slope is added by the caller.
-func _rut_slope(biome: int, arc: float, offset: float, half_width: float) -> float:
+func _rut_slope(biome: int, offset: float, half_width: float,
+		grooves: PackedFloat32Array) -> float:
 	const STEP := 0.05
-	var plus := network.rut_depth(biome, arc, offset + STEP, half_width)
-	var minus := network.rut_depth(biome, arc, offset - STEP, half_width)
+	var plus := network.rut_depth_grooved(biome, offset + STEP, half_width, grooves)
+	var minus := network.rut_depth_grooved(biome, offset - STEP, half_width, grooves)
 	return (plus - minus) / (2.0 * STEP)
 
 
@@ -872,12 +873,16 @@ func _build_road(root: Node3D, index: int) -> void:
 		current.resize(station_count)
 		current_normals.resize(station_count)
 		var arc: float = point["s"]
+		# One layout per row: the ruts are the same across all ten stations, and
+		# building the array per station is most of the road's cost.
+		var grooves := WRS2RoadNetwork.rut_grooves(
+			half_width, network.rut_drift_at(arc))
 		for station_index in station_count:
 			var unit: float = LANE_STATIONS[station_index]
 			var offset := unit * half_width
 			# Crown and ruts both come from the network, so the ribbon, the
 			# collider and the tyres describe the same surface.
-			var lift := network.surface_offset(biome, arc, offset, half_width)
+			var lift := network.surface_offset_grooved(biome, offset, half_width, grooves)
 			var key := network.surface_key_for_lateral(
 				biome, absf(unit), centre + normal * offset)
 			if station_index == 0 or station_index == station_count - 1:
@@ -890,7 +895,7 @@ func _build_road(root: Node3D, index: int) -> void:
 			# the road's own tangent, so no normal pass is needed at all.
 			var slope := 0.028 * signf(offset)
 			if station_index != 0 and station_index != station_count - 1:
-				slope += _rut_slope(biome, arc, offset, half_width)
+				slope += _rut_slope(biome, offset, half_width, grooves)
 			var lateral := normal + Vector3.UP * (slope / maxf(half_width, 0.1))
 			current_normals[station_index] = lateral.cross(forward).normalized()
 			surfaces[station_index] = key
@@ -990,12 +995,14 @@ func _build_road_collision(root: Node3D, index: int) -> void:
 		current.resize(station_count)
 		var arc: float = point["s"]
 		var biome: int = point["biome"]
+		var grooves := WRS2RoadNetwork.rut_grooves(
+			half_width, network.rut_drift_at(arc))
 		for station_index in station_count:
 			var offset: float = units[station_index] * half_width
 			# Beyond 1.0 the station is the shoulder, which has no ruts.
 			var lift := -0.028 * absf(offset)
 			if absf(units[station_index]) <= 1.0:
-				lift = network.surface_offset(biome, arc, offset, half_width)
+				lift = network.surface_offset_grooved(biome, offset, half_width, grooves)
 			current[station_index] = Vector3(
 				centre.x + normal.x * offset,
 				centre.y + lift,

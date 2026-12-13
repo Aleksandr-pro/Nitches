@@ -171,14 +171,39 @@ static func rut_lane(half_width: float) -> float:
 
 
 ## The four groove centres across the road, in metres from the centre line:
-## lane, wheel, lane, wheel.
-static func rut_grooves(half_width: float) -> Array[float]:
+## lane, wheel, lane, wheel - plus however far the ruts have wandered here.
+##
+## Packed, and computed once per row of the road mesh: the profile is evaluated
+## ten times per row and three times per station (shape and normal), and doing
+## the wander lookup and this layout arithmetic inside that loop cost more than
+## the geometry did. Measured: the road phase went 1.2 -> 3.4 ms of a 4 ms
+## budget, and the median for a whole section 4 -> 8.
+static func rut_grooves(half_width: float, drift: float = 0.0) -> PackedFloat32Array:
 	var lane := rut_lane(half_width)
-	var result: Array[float] = [
-		-lane - RUT_WHEEL_HALF, -lane + RUT_WHEEL_HALF,
-		lane - RUT_WHEEL_HALF, lane + RUT_WHEEL_HALF,
-	]
+	var result := PackedFloat32Array()
+	result.resize(4)
+	result[0] = -lane - RUT_WHEEL_HALF + drift
+	result[1] = -lane + RUT_WHEEL_HALF + drift
+	result[2] = lane - RUT_WHEEL_HALF + drift
+	result[3] = lane + RUT_WHEEL_HALF + drift
 	return result
+
+
+## The rut depth against a layout that is already known. The hot path.
+func rut_depth_grooved(biome: int, offset: float, half_width: float,
+		grooves: PackedFloat32Array) -> float:
+	var depth: float = RUT_DEPTH[biome]
+	if depth <= 0.0:
+		return 0.0
+	var across := INF
+	for groove in grooves:
+		across = minf(across, absf(offset - groove))
+	var in_rut := 1.0 - smoothstep(0.0, RUT_WIDTH, across)
+	# Raised above the camber line: snow displaced by the tyres, not snow
+	# removed. That sign is what makes a groove read as a groove.
+	var lane := half_width * 0.5
+	var ridge := 0.25 * depth * (1.0 - smoothstep(0.0, 0.30, absf(absf(offset) - lane)))
+	return depth * in_rut - ridge
 
 
 ## How much lower the surface is than the road's camber line at a lateral
@@ -191,20 +216,8 @@ static func rut_grooves(half_width: float) -> Array[float]:
 ## it never steps: a ridge the tyres could trip on would throw the car sideways
 ## for no reason the player can see.
 func rut_depth(biome: int, s: float, offset: float, half_width: float) -> float:
-	var depth: float = RUT_DEPTH[biome]
-	if depth <= 0.0:
-		return 0.0
-	var drift := rut_drift_at(s)
-	var across := _distance_to_rut(offset, half_width, drift)
-	var in_rut := 1.0 - smoothstep(0.0, RUT_WIDTH, across)
-	# The ridge between the two wheel tracks of a lane: snow and slush pushed
-	# aside by the tyres, 25% of the rut depth and 30 cm wide, and RAISED above
-	# the camber line - it is snow that was displaced, not snow that was removed.
-	# That sign is what makes the groove read as a groove: the wheel sits 1.25
-	# rut depths below the ridge, not 0.75.
-	var lane := half_width * 0.5
-	var ridge := 0.25 * depth * (1.0 - smoothstep(0.0, 0.30, absf(absf(offset) - lane)))
-	return depth * in_rut - ridge
+	return rut_depth_grooved(biome, offset, half_width,
+		rut_grooves(half_width, rut_drift_at(s)))
 
 
 ## Distance from `offset` to the nearest groove centre, across both lanes.
@@ -231,8 +244,17 @@ func _distance_to_rut(offset: float, half_width: float, drift: float) -> float:
 ## mesh, the collider and the tyres: if they ever disagree, the car drives on
 ## something the player cannot see.
 func surface_offset(biome: int, s: float, offset: float, half_width: float) -> float:
+	return surface_offset_grooved(biome, offset, half_width,
+		rut_grooves(half_width, rut_drift_at(s)))
+
+
+## The same against a layout the caller already has. The road mesh asks for sixty
+## rows of ten stations and evaluates the shape three times per station; building
+## the groove array inside that loop cost more than the geometry it shapes.
+func surface_offset_grooved(biome: int, offset: float, half_width: float,
+		grooves: PackedFloat32Array) -> float:
 	var lift := -0.028 * absf(offset)
-	return lift - rut_depth(biome, s, offset, half_width)
+	return lift - rut_depth_grooved(biome, offset, half_width, grooves)
 
 
 ## A point on the carriageway, as a rut: {"rut": 0..1, "across": metres from the
