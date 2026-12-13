@@ -752,6 +752,31 @@ func _add_quad(tool: SurfaceTool, from: Vector3, to: Vector3,
 # --------------------------------------------------------------------------
 ## Terrain as a strip that follows the road, not a square patch: a square cannot
 ## follow a road that bends through 600 m without leaving gaps at the corners.
+## Terrain height at a lateral offset from the road centre.
+##
+## Terrain is a function of lateral distance alone, with a smoothstep bank, a
+## distant wall, noise for micro relief and a plough lip at the shoulder. It is
+## deliberately a pure function so the tree scatter can place trunks exactly on
+## the ground the terrain mesh draws - a tree floating 30 cm above the snow is
+## the most obvious tell that scenery was placed by hand.
+func terrain_height_at(centre: Vector3, heading: float, half_width: float,
+		offset: float) -> float:
+	var normal := Vector3(cos(heading), 0.0, -sin(heading))
+	var distance := absf(offset)
+	var bank_start := half_width + SHOULDER_WIDTH
+	if distance <= bank_start:
+		# Under the carriageway: sunk below the ribbon, which has its own
+		# collider. This is what stops the terrain pushing through the tarmac.
+		return centre.y - 1.15
+	var bank := smoothstep(bank_start, bank_start + 55.0, distance) * 30.0
+	var wall := smoothstep(70.0, 185.0, distance) * 95.0
+	var sample := centre + normal * offset
+	var detail := _rng_terrain.get_noise_2d(sample.x, sample.z) * 4.5
+	detail *= smoothstep(bank_start + 1.0, bank_start + 22.0, distance)
+	var lip := 0.55 * (1.0 - smoothstep(bank_start, bank_start + 8.0, distance))
+	return centre.y + bank + wall + detail + lip + 1.15
+
+
 func _build_terrain(root: Node3D, index: int) -> void:
 	var points := network.section_points(index)
 	if points.is_empty():
@@ -777,8 +802,7 @@ func _build_terrain(root: Node3D, index: int) -> void:
 				current.append(Vector3(centre.x + normal.x * offset,
 					centre.y - 1.15, centre.z + normal.z * offset))
 				continue
-			var height := centre.y + _terrain_rise(
-				lateral_distance, centre, offset, normal, half_width)
+			var height := terrain_height_at(centre, heading, half_width, offset)
 			current.append(Vector3(centre.x + normal.x * offset, height,
 				centre.z + normal.z * offset))
 		if not previous.is_empty():
@@ -839,8 +863,7 @@ func _build_terrain(root: Node3D, index: int) -> void:
 				row.append(Vector3(centre.x + normal.x * offset, centre.y - 1.15,
 					centre.z + normal.z * offset))
 			else:
-				var height := centre.y + _terrain_rise(
-					lateral_distance, centre, offset, normal, half_width)
+				var height := terrain_height_at(centre, heading, half_width, offset)
 				row.append(Vector3(centre.x + normal.x * offset, height,
 					centre.z + normal.z * offset))
 		if not previous_row.is_empty():
@@ -871,21 +894,6 @@ func _build_terrain(root: Node3D, index: int) -> void:
 ## Three terms: a bank that rises as the ploughed edge is left behind, a valley
 ## wall, and noise keyed to WORLD position so it is continuous across section
 ## boundaries (noise keyed to section-local coordinates would seam).
-func _terrain_rise(distance: float, road_position: Vector3, offset: float,
-		normal: Vector3, half_width: float) -> float:
-	var bank_start := half_width + SHOULDER_WIDTH
-	var bank := smoothstep(bank_start, bank_start + 55.0, distance) * 30.0
-	var wall := smoothstep(70.0, 185.0, distance) * 95.0
-	# Micro relief, suppressed near the road so the shoulder stays ploughed-flat.
-	var sample := road_position + normal * offset
-	var detail := _rng_terrain.get_noise_2d(sample.x, sample.z) * 4.5
-	detail *= smoothstep(bank_start + 1.0, bank_start + 22.0, distance)
-	# Snow drift against the ploughed edge: small, but it is what makes the
-	# shoulder read as a wall of snow rather than a painted stripe.
-	var lip := 0.55 * (1.0 - smoothstep(bank_start, bank_start + 8.0, distance))
-	return bank + wall + detail + lip + 1.15
-
-
 # --------------------------------------------------------------------------
 # Props: reflector posts and trees
 # --------------------------------------------------------------------------
@@ -980,7 +988,7 @@ func _add_trees(root: Node3D, index: int) -> void:
 		var side := -1.0 if rng.randf() < 0.5 else 1.0
 		var offset := side * (half_width + SHOULDER_WIDTH + 2.0 + pow(rng.randf(), 1.6) * 150.0)
 		var lateral_distance := absf(offset)
-		var ground := centre.y + _terrain_rise(lateral_distance, centre, offset, normal, half_width)
+		var ground := terrain_height_at(centre, heading, half_width, offset)
 		var spot := centre + normal * offset
 		var scale_factor := rng.randf_range(0.55, 1.45)
 		var yaw := rng.randf() * TAU
