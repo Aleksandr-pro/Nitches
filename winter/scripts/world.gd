@@ -65,6 +65,8 @@ var sections_evicted := 0
 var worst_build_ms := 0.0
 var total_build_ms := 0.0
 var _build_costs: Array[float] = []
+var _last_split := ""
+var _last_phase_split := ""
 var peak_loaded := 0
 
 var _rng_terrain := FastNoiseLite.new()
@@ -170,6 +172,7 @@ func _drain_queue() -> void:
 	worst_build_ms = maxf(worst_build_ms, cost)
 	total_build_ms += cost
 	_build_costs.append(cost)
+	_last_phase_split = _last_split
 	if cost > SECTION_BUDGET_MS:
 		# Over budget: say so loudly. This is the number that decides whether the
 		# game holds 30 fps on a budget phone, so it must never be guessed at.
@@ -202,6 +205,7 @@ func _ensure_section(index: int) -> void:
 	var split := "roadcol=%d road=%d terrain=%d props=%d" % [
 		int(marks[1]) - int(marks[0]), int(marks[2]) - int(marks[1]),
 		int(marks[3]) - int(marks[2]), int(marks[4]) - int(marks[3])]
+	_last_split = split
 	if total >= 6:
 		print("[wrs2] slow section %d: %s total=%d ms biome=%d trees=%d"
 			% [index, split, total, network.biome_for_section(index),
@@ -387,6 +391,8 @@ func get_streaming_stats() -> Dictionary:
 		"average_ms": average,
 		"median_ms": median,
 		"p95_ms": p95,
+		"cost_samples": sorted_costs.size(),
+		"last_phases": _last_phase_split,
 		"budget_ms": SECTION_BUDGET_MS,
 	}
 
