@@ -164,13 +164,19 @@ func _ensure_section(index: int) -> void:
 	add_child(root)
 	_sections[index] = root
 	sections_built += 1
-	# Per-phase timings for one section, printed every 4 sections. The whole
-	# budget is 4 ms, so which phase is eating it has to be visible without a
-	# profiler.
-	if sections_built <= 8 or sections_built % 4 == 0:
-		print("[wrs2] section %d: roadcol=%d road=%d terrain=%d props=%d total=%d ms"
-			% [index, marks[1] - marks[0], marks[2] - marks[1], marks[3] - marks[2],
-				marks[4] - marks[3], marks[4] - marks[0]])
+	# Per-phase timings. The budget is 4 ms and the median is what has to come down,
+	# so the phases have to be attributable for the sections that are actually
+	# slow, not only for the first few by index.
+	var total := marks[4] - marks[0]
+	var split := "roadcol=%d road=%d terrain=%d props=%d" % [
+		marks[1] - marks[0], marks[2] - marks[1], marks[3] - marks[2],
+		marks[4] - marks[3]]
+	if total >= 6:
+		print("[wrs2] slow section %d: %s total=%d ms biome=%d trees=%d"
+			% [index, split, total, network.biome_for_section(index),
+				int(900.0 * network.BIOME_TREE_DENSITY[network.biome_for_section(index)])])
+	elif sections_built <= 8:
+		print("[wrs2] section %d: %s total=%d ms" % [index, split, total])
 
 
 func _evict_section(index: int) -> void:
