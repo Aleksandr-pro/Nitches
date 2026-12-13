@@ -155,6 +155,8 @@ var _wheels: Array[Wheel] = []
 const _SLICK := preload("res://scripts/slick_material.gd")
 
 var _car_model: WRS2CarModel
+## Set to 6 at startup: prints the first few wheel rays, then stays silent.
+var _diagnostic_frames := 6
 ## Track width measured from the real model; survives the _ready() rebuild.
 var _measured_track := TRACK
 
@@ -344,6 +346,21 @@ func _step_suspension(up: Vector3) -> void:
 			origin, origin - up * ray_length, 1, exclude)
 		query.hit_from_inside = false
 		var hit: Dictionary = space.intersect_ray(query)
+		if _diagnostic_frames > 0 and wheel.front and wheel.left:
+			# Same ray, three ways: as issued, without the exclusion list, and
+			# very long. This separates "bad parameters" from "no geometry".
+			var plain := PhysicsRayQueryParameters3D.create(
+				origin, origin - up * 12.0, 1)
+			var plain_hit := space.intersect_ray(plain)
+			var no_mask := PhysicsRayQueryParameters3D.create(
+				origin, origin - up * 12.0, 0xFFFFFFFF)
+			var no_mask_hit := space.intersect_ray(no_mask)
+			print("[wrs2-diag] ray from=%s to=%s len=%.3f | hit=%s | plain=%s | anymask=%s"
+				% [str(origin), str(origin - up * ray_length), ray_length,
+					"yes" if not hit.is_empty() else "no",
+					"yes@%.2f" % float(plain_hit["position"].y) if not plain_hit.is_empty() else "no",
+					"yes@%.2f" % float(no_mask_hit["position"].y) if not no_mask_hit.is_empty() else "no"])
+			_diagnostic_frames -= 1
 		if hit.is_empty():
 			continue
 

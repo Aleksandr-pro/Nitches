@@ -49,6 +49,7 @@ func _ready() -> void:
 	_vehicle = VEHICLE_SCRIPT.new()
 	_vehicle.name = "Vehicle"
 	_vehicle.set_surface_probe(Callable(_world, "surface_at"))
+	_vehicle.enable_ray_diagnostics(_smoke_mode)
 	_build_vehicle_body()
 	add_child(_vehicle)
 	# The road is endless from section 0 in both directions; spawn on it.
