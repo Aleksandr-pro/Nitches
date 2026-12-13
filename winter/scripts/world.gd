@@ -145,13 +145,25 @@ func _ensure_section(index: int) -> void:
 	root.name = "Section%d" % index
 	# Physics first: collision goes in before anything visible, so the car can
 	# never be standing on a road it cannot see the ground of.
+	var marks := [Time.get_ticks_msec()]
 	_build_road_collision(root, index)
+	marks.append(Time.get_ticks_msec())
 	_build_road(root, index)
+	marks.append(Time.get_ticks_msec())
 	_build_terrain(root, index)
+	marks.append(Time.get_ticks_msec())
 	_build_props(root, index)
+	marks.append(Time.get_ticks_msec())
 	add_child(root)
 	_sections[index] = root
 	sections_built += 1
+	# Per-phase timings for one section, printed every 4 sections. The whole
+	# budget is 4 ms, so which phase is eating it has to be visible without a
+	# profiler.
+	if sections_built <= 8 or sections_built % 4 == 0:
+		print("[wrs2] section %d: roadcol=%d road=%d terrain=%d props=%d total=%d ms"
+			% [index, marks[1] - marks[0], marks[2] - marks[1], marks[3] - marks[2],
+				marks[4] - marks[3], marks[4] - marks[0]])
 
 
 func _evict_section(index: int) -> void:

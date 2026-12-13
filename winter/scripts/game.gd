@@ -567,6 +567,11 @@ func _run_smoke() -> void:
 			_world.get_hint_section())
 		if not info.is_empty():
 			worst_offset = maxf(worst_offset, float(info["distance"]))
+			if i % 30 == 0:
+				print("[wrs2-smoke] drive %3d: speed=%.1f km/h offset=%.1f m y=%.2f grounded=%d"
+					% [i, absf(float(step_state.get("speed_kmh", 0.0))),
+						float(info["distance"]), _vehicle.global_position.y,
+						_vehicle.get_grounded_wheel_count()])
 	_vehicle.set_input(0.0, 0.0, 0.0, false)
 	# Staying on the timed route is part of the contract: a car that leaves the
 	# road is not proving the drivetrain works.
