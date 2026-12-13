@@ -111,6 +111,11 @@ func build() -> void:
 	# once per session. Left alone it lands in the middle of streaming, where it
 	# ruins the section budget and looks like a streaming problem. Build one
 	# section of every biome up front, then throw the extra ones away.
+	# Shader compilation is triggered the first time a material is actually
+	# DRAWN, not when it is created, and in a headless run nothing is drawn
+	# properly. The five road materials plus snow and needles are created here and
+	# then used by one throwaway quad each, so the cost lands at load time.
+	_warm_materials()
 	_warm_build_caches()
 	var elapsed := Time.get_ticks_msec() - t0
 	print("[wrs2] world ready: %d sections in %d ms, road network endless from section %d"
@@ -120,6 +125,32 @@ func build() -> void:
 # --------------------------------------------------------------------------
 # Streaming
 # --------------------------------------------------------------------------
+## Creates and draws every material once, at load time.
+##
+## The first section that draws a given surface paid 130 ms on the road alone -
+## that is shader compilation, and it is per-material, not per-section. Doing it
+## once at load keeps the streaming budget honest.
+func _warm_materials() -> void:
+	var t0 := Time.get_ticks_msec()
+	var warm_root := Node3D.new()
+	add_child(warm_root)
+	for surface in ROAD_SURFACES:
+		var quad := MeshInstance3D.new()
+		var plane := PlaneMesh.new()
+		plane.size = Vector2(1.0, 1.0)
+		quad.mesh = plane
+		quad.material_override = _road_material(surface)
+		warm_root.add_child(quad)
+	var snow := MeshInstance3D.new()
+	var snow_plane := PlaneMesh.new()
+	snow_plane.size = Vector2(1.0, 1.0)
+	snow.mesh = snow_plane
+	snow.material_override = _needle_material()
+	warm_root.add_child(snow)
+	print("[wrs2] materials warmed in %d ms" % (Time.get_ticks_msec() - t0))
+	warm_root.queue_free()
+
+
 ## Builds one section of every biome up front and discards it again.
 ##
 ## Everything expensive that is NOT geometry - shader compilation, texture
