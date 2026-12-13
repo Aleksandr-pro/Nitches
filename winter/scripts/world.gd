@@ -88,6 +88,11 @@ var _paint_costs: Array[float] = []
 ## section of the session is always the loading one, which is not in the budget;
 ## without this the only slow sections visible are those that do not count.
 var _drive_samples: Array[Dictionary] = []
+## Nodes freed by eviction and not yet reclaimed by the engine. Streaming builds
+## and frees a section every few hundred metres for 20 km; if anything keeps a
+## reference, the orphans climb and the game dies of memory long after it looked
+## fine. Reported, and asserted on, by the smoke test.
+var _nodes_freed := 0
 var peak_loaded := 0
 
 var _rng_terrain := FastNoiseLite.new()
@@ -358,8 +363,24 @@ func get_section_trees(index: int) -> int:
 func _evict_section(index: int) -> void:
 	var root: Node3D = _sections[index]
 	_sections.erase(index)
+	_nodes_freed += count_nodes(root)
+	# Drop any forest chunk still waiting for this section: it is dead weight in
+	# the queue, and it used to keep the node alive behind the section's back.
+	for i in range(_forest_queue.size() - 1, -1, -1):
+		if int(_forest_queue[i]["index"]) == index:
+			_forest_queue.remove_at(i)
 	root.queue_free()
 	sections_evicted += 1
+
+
+## Nodes in a subtree, the section itself included. Rough, and deliberately so:
+## it is used to prove that what is freed is what was built, not to report an
+## exact figure.
+static func count_nodes(root: Node) -> int:
+	var total := 1
+	for child in root.get_children():
+		total += count_nodes(child)
+	return total
 
 
 func is_section_loaded(index: int) -> bool:
@@ -612,6 +633,10 @@ func get_streaming_stats() -> Dictionary:
 			_p95(_prop_costs), _p95(_attach_costs) ],
 		"paint_median_ms": _median(_paint_costs),
 		"paint_p95_ms": _p95(_paint_costs),
+		"nodes_freed": _nodes_freed,
+		"objects_in_tree": Performance.get_monitor(Performance.OBJECT_NODE_COUNT),
+		"orphan_nodes": Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT),
+		"memory_mb": Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0,
 		"slowest_drive": _slowest_drive(),
 		"forest_pending": _forest_queue.size(),
 		"forest_worst_frame_ms": forest_worst_frame_ms,

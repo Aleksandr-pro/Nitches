@@ -83,7 +83,12 @@ func _ready() -> void:
 		_smoke_stage = "smoke"
 		# Watchdog: whatever happens, the run terminates and says where it got
 		# stuck.  A CI harness that waits forever is worse than a failure.
-		var watchdog := get_tree().create_timer(150.0, true, false, true)
+		# 260 s, raised from 150 when the smoke test grew the 20 km memory stage:
+		# 2100 physics ticks plus three section builds per kilometre is more than
+		# a headless runner does in two and a half minutes, and a watchdog that
+		# fires on a healthy run is worse than none. The CI step's own timeout is
+		# 300 s and still caps the whole thing.
+		var watchdog := get_tree().create_timer(260.0, true, false, true)
 		watchdog.timeout.connect(_on_smoke_watchdog)
 		_run_smoke()
 	else:
@@ -452,6 +457,82 @@ func _frame_report() -> Dictionary:
 		"p95_ms": sorted_times[mini(int(float(n) * 0.95), n - 1)],
 		"p99_ms": sorted_times[mini(int(float(n) * 0.99), n - 1)],
 		"worst_ms": sorted_times[n - 1],
+	}
+
+
+## Streaming must not leak: 20 km of driving, then compare what the tree holds
+## before and after. Not RSS - a headless run cannot be told what the OS will
+## reclaim, and a number that wanders by a megabyte says nothing. Node count,
+## orphan count and the engine's own static memory are exact, cheap, and they
+## catch the failure that matters: a section that is evicted but never freed.
+func _smoke_memory() -> void:
+	# Settle first: nodes freed by queue_free() before this point are reclaimed
+	# in the next frames, and counting them as leaked would make the test fail on
+	# its own setup.
+	for i in 3:
+		await get_tree().process_frame
+	_world.set_forest_drain(true)
+	var before := _memory_snapshot()
+	var sections_before := _world.sections_evicted
+	var start := _vehicle.global_position
+	var travelled := 0.0
+	var last := start
+	# 20 km at ~130 km/h. The road is streamed, so this builds and throws away
+	# about thirty sections - the whole point of the exercise.
+	for i in 2100:
+		_vehicle.set_input(1.0, 0.0, _autopilot_steer(), false)
+		await get_tree().physics_frame
+		var now := _vehicle.global_position
+		travelled += last.distance_to(now)
+		last = now
+		# Drain the scenery queue on the frames of this loop too: it is part of
+		# streaming, and a leak in the forest queue would hide if the test skipped
+		# it. Tree building is switched back on for this stage - the physics run
+		# turned it off because those frames are not real ones, but these are.
+		_world.update_streaming(now)
+	_vehicle.set_input(0.0, 0.0, 0.0, false)
+	for i in 3:
+		await get_tree().process_frame
+	var after := _memory_snapshot()
+	var sections_evicted := _world.sections_evicted - sections_before
+	print("[wrs2-smoke] memory: drove %.1f km, %d sections evicted, nodes %d -> %d, orphans %d -> %d, static %.1f -> %.1f MB"
+		% [travelled / 1000.0, sections_evicted,
+			int(before["nodes"]), int(after["nodes"]),
+			int(before["orphans"]), int(after["orphans"]),
+			float(before["static_mb"]), float(after["static_mb"])])
+	if travelled < 15000.0:
+		_smoke_failures.append(
+			"memory run covered only %.1f km, the car is not streaming the world"
+			% (travelled / 1000.0))
+	if sections_evicted < 20:
+		_smoke_failures.append(
+			"only %d sections were evicted in %.1f km - nothing was recycled"
+			% [sections_evicted, travelled / 1000.0])
+	# The tree must not grow with distance. The world keeps LOAD_BEHIND+LOAD_AHEAD+1
+	# sections alive at any moment, so the node count before and after an identical
+	# state must be in the same place; 15% is generous headroom for a section
+	# boundary falling on either side.
+	var growth := float(after["nodes"]) - float(before["nodes"])
+	if growth > maxf(float(before["nodes"]) * 0.15, 60.0):
+		_smoke_failures.append(
+			"the scene tree grew by %d nodes over %.1f km: a section is not freed"
+			% [int(growth), travelled / 1000.0])
+	if float(after["orphans"]) > float(before["orphans"]) + 8.0:
+		_smoke_failures.append(
+			"orphaned nodes climbed from %d to %d: something holds a freed section"
+			% [int(before["orphans"]), int(after["orphans"])])
+	var memory_growth := float(after["static_mb"]) - float(before["static_mb"])
+	if memory_growth > 12.0:
+		_smoke_failures.append(
+			"static memory grew %.1f MB over %.1f km"
+			% [memory_growth, travelled / 1000.0])
+
+
+func _memory_snapshot() -> Dictionary:
+	return {
+		"nodes": Performance.get_monitor(Performance.OBJECT_NODE_COUNT),
+		"orphans": Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT),
+		"static_mb": Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0,
 	}
 
 
@@ -1010,6 +1091,16 @@ func _run_smoke() -> void:
 	# Ruts: geometry, collider and tyres must describe the same groove, and a
 	# car left alone in one must hold its line without being steered.
 	# ------------------------------------------------------------------
+	# ------------------------------------------------------------------
+	# Memory: 20 km of streaming must leave nothing behind. The world builds and
+	# frees a section every few hundred metres; anything that keeps a reference
+	# turns a 60-second drive into a leak of a few MB per kilometre, and the game
+	# dies an hour later in a way that looks nothing like the cause.
+	# ------------------------------------------------------------------
+	_smoke_stage = "check-memory"
+	print("[wrs2-smoke] stage ", _smoke_stage)
+	await _smoke_memory()
+
 	_smoke_stage = "check-ruts"
 	print("[wrs2-smoke] stage ", _smoke_stage)
 	await _smoke_ruts()
