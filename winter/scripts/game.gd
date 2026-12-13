@@ -404,7 +404,10 @@ func _autopilot_steer() -> float:
 	var flat_forward := Vector3(forward.x, 0.0, forward.z).normalized()
 	var cross := flat_forward.cross(road_forward).y
 	var dot := clampf(flat_forward.dot(road_forward), -1.0, 1.0)
-	var heading_error := atan2(cross, dot)
+	# Sign convention: rotating about +Y by a positive angle turns a car facing
+	# -Z towards its LEFT. A cross product of +Y here therefore means "the road
+	# is to my right", and the steering input must be negative to follow it.
+	var heading_error := -atan2(cross, dot)
 
 	# Lateral offset: positive means the car is to the left of the centre line.
 	var centre: Vector3 = info["pos"]
@@ -412,7 +415,9 @@ func _autopilot_steer() -> float:
 	lateral_vec.y = 0.0
 	var right_of_road := Vector3(cos(road_heading), 0.0, -sin(road_heading))
 	var lateral := lateral_vec.dot(right_of_road)
-	var correction := clampf(lateral * 0.09, -0.5, 0.5)
+	# Road to the right of the car (lateral < 0) needs a right turn, i.e. a
+	# negative input.
+	var correction := clampf(lateral * 0.12, -0.5, 0.5)
 	return clampf(heading_error * 2.4 + correction, -1.0, 1.0)
 
 
