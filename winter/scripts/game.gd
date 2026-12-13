@@ -512,10 +512,18 @@ func _run_smoke() -> void:
 		_camera.set_mode(WRS2Camera.MODE_COCKPIT)
 		if _camera.near > 0.06:
 			_smoke_failures.append("cockpit near plane %.3f m clips the dashboard" % _camera.near)
-		# The cockpit camera must sit inside the bodywork, not behind it.
+		# The rig only moves its camera in _process, so the position must be
+		# given a couple of frames to settle before it means anything. Checking
+		# immediately measured the previous chase position, 8.5 m behind.
+		await get_tree().process_frame
+		await get_tree().process_frame
 		var cockpit_gap := _camera.global_position.distance_to(_vehicle.global_position)
 		if cockpit_gap > 2.2:
 			_smoke_failures.append("cockpit camera is %.1f m from the car" % cockpit_gap)
+		# And it must be inside the car: in front of the rear axle plane.
+		var to_camera := _camera.global_position - _vehicle.global_position
+		if to_camera.dot(_vehicle.global_transform.basis.z) > 0.9:
+			_smoke_failures.append("cockpit camera sits behind the driver")
 		_camera.set_mode(WRS2Camera.MODE_CHASE)
 		if WRS2Camera.MODE_COUNT < 4:
 			_smoke_failures.append("camera has fewer than four modes")
