@@ -201,6 +201,11 @@ func _build_wheels() -> void:
 			_wheels.append(wheel)
 
 
+## Turns the wheel-ray diagnostic on for a few frames of smoke runs.
+func enable_ray_diagnostics(enabled: bool) -> void:
+	_diagnostic_frames = 6 if enabled else 0
+
+
 func set_input(throttle: float, brake: float, steer: float, handbrake: bool) -> void:
 	if not _input_enabled:
 		return
