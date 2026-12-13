@@ -1037,7 +1037,10 @@ func _add_trees(root: Node3D, index: int) -> void:
 	# plain Array assigns in constant time, and the whole thing is converted to a
 	# packed buffer once, in C++.
 	var plain: Array = []
-	var colours: PackedColorArray = PackedColorArray()
+	# A plain Array for colours too: an indexed write into a PackedColorArray is
+	# copy-on-write per element, exactly the trap that made the transform buffer
+	# slow. The conversion to the packed type happens once, at the end.
+	var colours: Array = []
 	colours.resize(target)
 	var written := 0
 	var attempts := 0
@@ -1051,7 +1054,11 @@ func _add_trees(root: Node3D, index: int) -> void:
 		var half_width: float = point["half_width"]
 		var normal := Vector3(cos(heading), 0.0, -sin(heading))
 		var side := -1.0 if rng.randf() < 0.5 else 1.0
-		var offset := side * (half_width + SHOULDER_WIDTH + 2.0 + pow(rng.randf(), 1.6) * 150.0)
+		# pow() per tree is a general-purpose exponent; the shape only needs a
+		# bias towards the near edge, and two multiplications give the same curve.
+		var u := rng.randf()
+		var biased := u * u * (0.6 + 0.4 * u)
+		var offset := side * (half_width + SHOULDER_WIDTH + 2.0 + biased * 150.0)
 		var ground := terrain_height_at(centre, heading, half_width, offset)
 		var spot := centre + normal * offset
 		# Three random numbers per tree, not nine. Each randf() is a call into the
@@ -1098,7 +1105,7 @@ func _add_trees(root: Node3D, index: int) -> void:
 	multimesh.instance_count = written
 	multimesh.use_colors = true
 	multimesh.buffer = buffer
-	multimesh.color_array = colours
+	multimesh.color_array = PackedColorArray(colours)
 	var instance := MultiMeshInstance3D.new()
 	instance.name = "Trees"
 	instance.multimesh = multimesh
