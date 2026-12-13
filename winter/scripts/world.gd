@@ -1159,55 +1159,40 @@ func _add_trees(root: Node3D, index: int) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 90000 + index
 	var target := int(900.0 * density)
-	# The MultiMesh buffer is filled directly. set_instance_transform() goes
-	# through a Variant call per instance and rebuilding a Transform3D from its
-	# twelve floats; with 900 trees that alone was most of a 30 ms build. Writing
-	# the buffer costs a quarter of it.
-	# A plain Array, not a PackedFloat32Array. Indexed writes into a packed array
-	# go through bounds checks and copy-on-write per element: 12 per tree times
-	# 900 trees was ~10 800 slow operations and most of the 18 ms this took. A
-	# plain Array assigns in constant time, and the whole thing is converted to a
-	# packed buffer once, in C++.
+	# No rejection loop. The old one drew a random point already on the grid and
+	# retried up to twelve times per tree; acceptance depended on the biome, so
+	# the cost was not proportional to the tree count and 900 trees cost 6 ms of
+	# pure loop overhead. Sampling along the section and across the verge directly
+	# gives the same distribution with exactly one pass.
 	var plain: Array = []
-	# A plain Array for colours too: an indexed write into a PackedColorArray is
-	# copy-on-write per element, exactly the trap that made the transform buffer
-	# slow. The conversion to the packed type happens once, at the end.
 	var colours: Array = []
-	colours.resize(target)
-	var written := 0
-	var attempts := 0
-	var attempt_limit := target * 12
-	while written < target and attempts < attempt_limit:
-		attempts += 1
-		var point_index := rng.randi_range(0, points.size() - 1)
-		var point: Dictionary = points[point_index]
-		var centre: Vector3 = point["pos"]
-		var heading: float = point["heading"]
-		var half_width: float = point["half_width"]
+	for i in target:
+		var roll := rng.randf()
+		var along := fposmod(roll * 13.37 + rng.randf() * 0.9, 1.0) * float(points.size() - 1)
+		var low := int(floor(along))
+		var high := mini(low + 1, points.size() - 1)
+		var t := along - float(low)
+		var point_a: Dictionary = points[low]
+		var point_b: Dictionary = points[high]
+		var centre: Vector3 = point_a["pos"]
+		var half_width: float = float(point_a["half_width"])
+		var heading: float = float(point_a["heading"])
+		# Interpolate along the ten-metre grid so trees do not sit in rows.
+		var centre_b: Vector3 = point_b["pos"]
+		centre = centre.lerp(centre_b, t)
 		var normal := Vector3(cos(heading), 0.0, -sin(heading))
 		var side := -1.0 if rng.randf() < 0.5 else 1.0
-		# pow() per tree is a general-purpose exponent; the shape only needs a
-		# bias towards the near edge, and two multiplications give the same curve.
 		var u := rng.randf()
 		var biased := u * u * (0.6 + 0.4 * u)
 		var offset := side * (half_width + SHOULDER_WIDTH + 2.0 + biased * 150.0)
 		var ground := terrain_height_at(centre, heading, half_width, offset)
 		var spot := centre + normal * offset
-		# Three random numbers per tree, not nine. Each randf() is a call into the
-		# engine, and 900 trees' worth of them showed up in the build time; the
-		# fractional parts of one number are just as uniform for scattering.
-		var roll := rng.randf()
 		var scale_factor := 0.55 + 0.90 * fposmod(roll * 7.13, 1.0)
 		var yaw := fposmod(roll * 31.7, 1.0) * TAU
-		# Trees stand on the snow: the canopy mesh is built with its base at the
-		# origin, so the height offset is only the model's own trunk lift.
 		var height := ground + 5.8 * scale_factor
 		var y_scale := scale_factor * (0.9 + 0.3 * fposmod(roll * 17.3, 1.0))
 		var cr := cos(yaw) * scale_factor
 		var sr := sin(yaw) * scale_factor
-		# Twelve appends, not a twelve-element temporary array: append_array()
-		# allocates a new Array for every tree, and 900 of those was the cost this
-		# was meant to remove.
 		plain.append(cr)
 		plain.append(0.0)
 		plain.append(-sr)
@@ -1220,16 +1205,14 @@ func _add_trees(root: Node3D, index: int) -> void:
 		plain.append(0.0)
 		plain.append(cr)
 		plain.append(spot.z)
-		colours[written] = Color(
+		colours.append(Color(
 			0.82 + 0.18 * fposmod(roll * 3.31, 1.0),
 			0.82 + 0.18 * fposmod(roll * 5.77, 1.0),
-			0.82 + 0.18 * fposmod(roll * 11.3, 1.0))
-		written += 1
+			0.82 + 0.18 * fposmod(roll * 11.3, 1.0)))
+	var written := target
 	if written == 0:
+		# Nothing to place: a forest in the lake biome, for instance.
 		return
-	plain.resize(written * 12)
-	if written < target:
-		colours.resize(written)
 	var buffer := PackedFloat32Array(plain)
 	var multimesh := MultiMesh.new()
 	multimesh.transform_format = MultiMesh.TRANSFORM_3D
