@@ -73,6 +73,7 @@ var _measuring_drive := false
 var _last_build_cost := 0.0
 var _last_split := ""
 var _last_phase_split := ""
+var _worst_phase_split := ""
 var peak_loaded := 0
 
 var _rng_terrain := FastNoiseLite.new()
@@ -221,6 +222,8 @@ func _ensure_section(index: int) -> void:
 	_build_costs.append(_last_build_cost)
 	if _measuring_drive:
 		_drive_costs.append(_last_build_cost)
+	if _last_build_cost >= worst_build_ms - 0.001:
+		_worst_phase_split = split
 	_last_phase_split = _last_split
 	if _last_build_cost > SECTION_BUDGET_MS:
 		print("[wrs2] section %d took %.1f ms (budget %.1f)"
@@ -420,6 +423,7 @@ func get_streaming_stats() -> Dictionary:
 		"cost_samples": sorted_costs.size(),
 		"cost_source": "drive" if using_drive else "all",
 		"last_phases": _last_phase_split,
+		"worst_phases": _worst_phase_split,
 		"budget_ms": SECTION_BUDGET_MS,
 	}
 
