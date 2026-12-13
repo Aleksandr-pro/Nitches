@@ -210,6 +210,22 @@ func _ensure_section(index: int) -> void:
 	elif sections_built <= 8:
 		print("[wrs2] section %d: %s total=%d ms" % [index, split, total])
 
+	# Account for the build here, not in the queue: the route probe and the
+	# initial fill call this directly, and they are the heaviest users of it.
+	# (First attempt appended this to a rewritten anchor and silently did nothing
+	# - the report then showed zero samples for everything, which is at least a
+	# failure that announces itself.)
+	_last_build_cost = float(Time.get_ticks_msec() - build_started)
+	worst_build_ms = maxf(worst_build_ms, _last_build_cost)
+	total_build_ms += _last_build_cost
+	_build_costs.append(_last_build_cost)
+	if _measuring_drive:
+		_drive_costs.append(_last_build_cost)
+	_last_phase_split = _last_split
+	if _last_build_cost > SECTION_BUDGET_MS:
+		print("[wrs2] section %d took %.1f ms (budget %.1f)"
+			% [index, _last_build_cost, SECTION_BUDGET_MS])
+
 
 func _evict_section(index: int) -> void:
 	var root: Node3D = _sections[index]
