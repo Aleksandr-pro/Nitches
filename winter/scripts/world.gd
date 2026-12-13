@@ -70,6 +70,15 @@ var _build_costs: Array[float] = []
 ## made the reported median say 12 ms when the real number was 2.
 var _drive_costs: Array[float] = []
 var _measuring_drive := false
+## Sections built by the memory stage, which walks the road by teleporting 100 m
+## at a time. That is a different load profile from driving: a build there is
+## followed by two frames and another build, with no physics and no idle time
+## between them, while at 50 km/h a 600 m section is built once every 43 s.
+## Merging the two made the budget number a mixture - it went from 3.85 to
+## 5.44 ms without a line of the builder changing - so they are kept apart and
+## both are reported. Neither window is allowed to hide the other.
+var _walk_costs: Array[float] = []
+var _measuring_walk := false
 var _last_build_cost := 0.0
 var _last_split := ""
 var _last_phase_split := ""
@@ -307,6 +316,8 @@ func _ensure_section(index: int) -> void:
 	_build_costs.append(_last_build_cost)
 	if _measuring_drive:
 		_drive_costs.append(_last_build_cost)
+	if _measuring_walk:
+		_walk_costs.append(_last_build_cost)
 	if _last_build_cost >= worst_build_ms - 0.001:
 		_worst_phase_split = "%s section=%d built=%d" % [split, index, sections_built]
 	_last_phase_split = _last_split
@@ -597,6 +608,18 @@ func begin_drive_measurement() -> void:
 	_measuring_drive = true
 
 
+## Hands the section-cost samples over to the memory walk. Driving stops being
+## measured here on purpose: from this point the sections are built back to
+## back, and that is exactly the profile the drive budget was never about.
+func begin_walk_measurement() -> void:
+	_measuring_drive = false
+	_measuring_walk = true
+
+
+func end_walk_measurement() -> void:
+	_measuring_walk = false
+
+
 func get_streaming_stats() -> Dictionary:
 	var average := 0.0
 	if sections_built > 0:
@@ -623,6 +646,9 @@ func get_streaming_stats() -> Dictionary:
 		"average_ms": average,
 		"median_ms": median,
 		"p95_ms": p95,
+		"walk_median_ms": _median(_walk_costs),
+		"walk_p95_ms": _p95(_walk_costs),
+		"walk_samples": _walk_costs.size(),
 		"cost_samples": sorted_costs.size(),
 		"cost_source": "drive" if using_drive else "all",
 		"last_phases": _last_phase_split,

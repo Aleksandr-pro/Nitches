@@ -489,6 +489,11 @@ func _smoke_memory() -> void:
 	# in the next frames, and counting them as leaked would make the test fail on
 	# its own setup.
 	await _settle_scenery()
+	# From here the sections are built back to back by teleport, so the section
+	# cost measured in this stage is reported apart from the drive's (see
+	# begin_walk_measurement): a mixture of the two is a number that belongs to
+	# neither and cannot be compared with the plan's budget.
+	_world.begin_walk_measurement()
 	_world.set_forest_drain(false)
 	for i in 3:
 		await get_tree().process_frame
@@ -522,6 +527,31 @@ func _smoke_memory() -> void:
 		_smoke_failures.append(
 			"%d forest jobs were still queued after 20 km" % _world.forest_pending())
 	var sections_evicted := _world.sections_evicted - sections_before
+	# Put the car back on the road properly before the next stages run. The walk
+	# above teleports the chassis every 100 m and never touches its heading, so
+	# it ends up at an angle to the road, in the air, with the suspension still
+	# writing a descent trace; the drift and camera stages then inherit that
+	# state and measure a car falling off the road. Restored on the road's own
+	# position and heading, at the resting height, with the walk measurement off
+	# so the drive median is not polluted by what comes next.
+	_world.end_walk_measurement()
+	_world.set_forest_drain(true)
+	var settle := _world.network.nearest(_vehicle.global_position, _world.get_hint_section())
+	if settle.is_empty():
+		_smoke_failures.append("memory stage: the car ended up off the road network")
+	else:
+		var here: Vector3 = settle["pos"]
+		var here_heading: float = settle["heading"]
+		var forward := Vector3(sin(here_heading), 0.0, cos(here_heading))
+		_vehicle.reset_to(Transform3D(Basis.looking_at(forward, Vector3.UP),
+			here + Vector3.UP * WRS2RoadNetwork.RESTING_HEIGHT))
+		_vehicle.set_input(0.0, 0.0, 0.0, false)
+		for i in 30:
+			await get_tree().physics_frame
+		var grounded_after := _vehicle.get_grounded_wheel_count()
+		if grounded_after < 4:
+			_smoke_failures.append(
+				"memory stage: only %d of 4 wheels are grounded after the walk" % grounded_after)
 	_memory_report = {
 		"walked_km": travelled / 1000.0,
 		"steps": steps,
@@ -533,12 +563,25 @@ func _smoke_memory() -> void:
 		"static_mb_before": snappedf(float(before["static_mb"]), 0.1),
 		"static_mb_after": snappedf(float(after["static_mb"]), 0.1),
 		"forest_pending": _world.forest_pending(),
+		"grounded_after": _vehicle.get_grounded_wheel_count(),
 	}
+	# The cost of a section built during the walk, kept apart from the drive's
+	# median (see WRS2World.begin_walk_measurement). It is reported, not
+	# asserted: back-to-back builds are a stress profile the plan's 4 ms drive
+	# budget does not describe, and failing the run on it would be asserting the
+	# wrong thing. What it does show is whether streaming degrades with distance.
+	var walk := _world.get_streaming_stats()
+	_memory_report["walk_median_ms"] = snappedf(float(walk["walk_median_ms"]), 0.01)
+	_memory_report["walk_p95_ms"] = snappedf(float(walk["walk_p95_ms"]), 0.01)
+	_memory_report["walk_samples"] = int(walk["walk_samples"])
 	print("[wrs2-smoke] memory: walked %.1f km in %d steps, %d sections evicted, nodes %d -> %d, orphans %d -> %d, static %.1f -> %.1f MB"
 		% [travelled / 1000.0, steps, sections_evicted,
 			int(before["nodes"]), int(after["nodes"]),
 			int(before["orphans"]), int(after["orphans"]),
 			float(before["static_mb"]), float(after["static_mb"])])
+	print("[wrs2-smoke] memory section cost: walk median %.2f ms p95 %.2f ms over %d sections"
+		% [float(walk["walk_median_ms"]), float(walk["walk_p95_ms"]),
+			int(walk["walk_samples"])])
 	if sections_evicted < 20:
 		_smoke_failures.append(
 			"only %d sections were evicted in %.1f km - nothing was recycled"
