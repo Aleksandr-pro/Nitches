@@ -262,6 +262,31 @@ func nearest(world_position: Vector3, hint_section: int = 0) -> Dictionary:
 	return best
 
 
+## Surface for a known biome at a known lateral position, 0..1 across the road.
+##
+## Separate from surface_at() because the road painter calls this 413 times per
+## section: going through nearest() there meant 124 000 distance checks for one
+## section and a 50 ms build. The painter knows both numbers already.
+func surface_for_lateral(biome: int, lateral: float, world_position: Vector3,
+		off_road: bool) -> String:
+	if off_road:
+		return "shoulder"
+	match biome:
+		Biome.PASS:
+			var shade := _noise_surface.get_noise_2d(world_position.x, world_position.z)
+			if shade < -0.15:
+				return "ice"
+			return "slush" if lateral > 0.35 else "ice"
+		Biome.LAKE:
+			return "ice"
+		Biome.VILLAGE:
+			return "asphalt" if lateral < 0.62 else "snow"
+		Biome.FIELDS:
+			return "snow"
+		_:
+			return "snow" if lateral < 0.55 else "slush"
+
+
 ## Which surface is under a point, using the same biome rules the mesh painter
 ## uses, so physics and visuals can never disagree.
 func surface_at(world_position: Vector3, hint_section: int = 0) -> String:

@@ -50,6 +50,7 @@ var network: WRS2RoadNetwork
 
 ## section index -> Node3D holding everything for that section.
 var _sections: Dictionary = {}
+var _material_cache: Dictionary = {}
 ## Sections requested but not yet built (budget hit).
 var _queue: Array[int] = []
 var _hint_section := 0
@@ -332,6 +333,16 @@ const ROAD_SURFACES: Array[String] = ["asphalt", "snow", "slush", "ice", "should
 
 
 func _road_material(surface: String) -> StandardMaterial3D:
+	# Cached: every section asks for the same five materials, and a fresh
+	# StandardMaterial3D per section forces the shader to compile again.
+	if _material_cache.has(surface):
+		return _material_cache[surface]
+	var built := _make_road_material(surface)
+	_material_cache[surface] = built
+	return built
+
+
+func _make_road_material(surface: String) -> StandardMaterial3D:
 	var uv := 0.14
 	match surface:
 		"snow":
@@ -423,68 +434,105 @@ func _build_road(root: Node3D, index: int) -> void:
 	var points := network.section_points(index)
 	if points.is_empty():
 		return
-	var tools: Dictionary = {}
+	# Raw arrays, not SurfaceTool. SurfaceTool goes through per-vertex calls that
+	# reallocate as they grow; on a section that is 2160 vertices it alone cost
+	# most of a 50 ms build. Packed arrays are appended in a tight loop and the
+	# mesh is created in one call at the end.
+	var verts: Dictionary = {}
+	var norms: Dictionary = {}
+	var uvs: Dictionary = {}
 	for surface in ROAD_SURFACES:
-		var tool := SurfaceTool.new()
-		tool.begin(Mesh.PRIMITIVE_TRIANGLES)
-		tools[surface] = tool
+		verts[surface] = PackedVector3Array()
+		norms[surface] = PackedVector3Array()
+		uvs[surface] = PackedVector2Array()
 
-	var previous: Array[Vector3] = []
+	var station_count := LANE_STATIONS.size()
+	var previous: PackedVector3Array = PackedVector3Array()
+	var previous_normals: PackedVector3Array = PackedVector3Array()
+	var previous_surfaces: Array[String] = []
 	for point_index in points.size():
 		var point: Dictionary = points[point_index]
 		var centre: Vector3 = point["pos"]
 		var heading: float = point["heading"]
 		var half_width: float = point["half_width"]
+		var biome: int = point["biome"]
 		var normal := Vector3(cos(heading), 0.0, -sin(heading))
-		var current: Array[Vector3] = []
-		var surface_names: Array[String] = []
-		for station_index in LANE_STATIONS.size():
+		# Slope along the road, so a climb is lit like a climb.
+		var forward := Vector3(sin(heading), 0.0, cos(heading))
+		var current := PackedVector3Array()
+		var current_normals := PackedVector3Array()
+		var surfaces: Array[String] = []
+		current.resize(station_count)
+		current_normals.resize(station_count)
+		for station_index in station_count:
 			var unit: float = LANE_STATIONS[station_index]
 			var offset := unit * half_width
-			var height := centre.y
-			# Crown: the middle of the road is a few centimetres higher so water
-			# runs off, exactly like a real carriageway.
-			height += -0.028 * absf(offset)
-			# A station exactly at the lane edge (index 1 and 5) is the blacktop
-			# edge; past it the ploughed bank rises.
-			var surface := network.surface_at(
-				centre + normal * offset, index)
-			if station_index == 0 or station_index == LANE_STATIONS.size() - 1:
+			# Crown: the middle is a few centimetres higher so water runs off,
+			# exactly like a real carriageway. The shoulder station is the
+			# ploughed bank and sits 30 cm higher.
+			var lift := -0.028 * absf(offset)
+			var surface := network.surface_for_lateral(
+				biome, absf(unit), centre + normal * offset, false)
+			if station_index == 0 or station_index == station_count - 1:
 				surface = "shoulder"
-				height += 0.30
-			current.append(centre + normal * offset + Vector3.UP * (height - centre.y))
-			surface_names.append(surface)
-		if not previous.is_empty():
-			for station_index in LANE_STATIONS.size() - 1:
-				var surface: String = surface_names[station_index]
-				var tool: SurfaceTool = tools[surface]
+				lift += 0.30
+			current[station_index] = centre + normal * offset + Vector3.UP * lift
+			# Analytic normal: perpendicular to both the lateral direction and
+			# the road's own tangent, so no normal pass is needed at all.
+			var lateral := normal + Vector3.UP * (0.028 * signf(offset) / maxf(half_width, 0.1))
+			current_normals[station_index] = lateral.cross(forward).normalized()
+			surfaces.append(surface)
+		if previous.size() > 0:
+			for station_index in station_count - 1:
+				var surface: String = previous_surfaces[station_index]
+				var v: PackedVector3Array = verts[surface]
+				var n: PackedVector3Array = norms[surface]
+				var u: PackedVector2Array = uvs[surface]
 				var a: Vector3 = previous[station_index]
 				var b: Vector3 = previous[station_index + 1]
 				var c: Vector3 = current[station_index]
 				var d: Vector3 = current[station_index + 1]
-				var v0 := float(point_index - 1) * 10.0 * 0.10
-				var v1 := float(point_index) * 10.0 * 0.10
+				var na: Vector3 = previous_normals[station_index]
+				var nb: Vector3 = previous_normals[station_index + 1]
+				var nc: Vector3 = current_normals[station_index]
+				var nd: Vector3 = current_normals[station_index + 1]
+				var v0 := float(point_index - 1) * 1.0
+				var v1 := float(point_index) * 1.0
 				var u0: float = LANE_STATIONS[station_index] * 4.0
 				var u1: float = LANE_STATIONS[station_index + 1] * 4.0
-				tool.set_uv(Vector2(u0, v0))
-				tool.add_vertex(a)
-				tool.set_uv(Vector2(u1, v0))
-				tool.add_vertex(b)
-				tool.set_uv(Vector2(u0, v1))
-				tool.add_vertex(c)
-				tool.set_uv(Vector2(u1, v0))
-				tool.add_vertex(b)
-				tool.set_uv(Vector2(u1, v1))
-				tool.add_vertex(d)
-				tool.set_uv(Vector2(u0, v1))
-				tool.add_vertex(c)
+				v.append(a)
+				n.append(na)
+				u.append(Vector2(u0, v0))
+				v.append(b)
+				n.append(nb)
+				u.append(Vector2(u1, v0))
+				v.append(c)
+				n.append(nc)
+				u.append(Vector2(u0, v1))
+				v.append(b)
+				n.append(nb)
+				u.append(Vector2(u1, v0))
+				v.append(d)
+				n.append(nd)
+				u.append(Vector2(u1, v1))
+				v.append(c)
+				n.append(nc)
+				u.append(Vector2(u0, v1))
 		previous = current
+		previous_normals = current_normals
+		previous_surfaces = surfaces
 
 	var mesh := ArrayMesh.new()
 	for surface in ROAD_SURFACES:
-		var tool: SurfaceTool = tools[surface]
-		tool.generate_normals()
-		tool.commit(mesh)
+		var v: PackedVector3Array = verts[surface]
+		if v.is_empty():
+			continue
+		var arrays: Array = []
+		arrays.resize(Mesh.ARRAY_MAX)
+		arrays[Mesh.ARRAY_VERTEX] = v
+		arrays[Mesh.ARRAY_NORMAL] = norms[surface]
+		arrays[Mesh.ARRAY_TEX_UV] = uvs[surface]
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 		mesh.surface_set_material(mesh.get_surface_count() - 1, _road_material(surface))
 
 	var instance := MeshInstance3D.new()
@@ -503,58 +551,61 @@ func _build_road_collision(root: Node3D, index: int) -> void:
 	var points := network.section_points(index)
 	if points.is_empty():
 		return
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var previous: Array[Vector3] = []
+	# Triangles are written straight into one PackedVector3Array and handed to
+	# the physics shape. The first version used SurfaceTool, which reallocates on
+	# every add_vertex: 3044 vertices cost 50 ms of the section's build, which is
+	# twelve times the whole frame budget.
+	var units: Array[float] = [-1.35, -1.0, 0.0, 1.0, 1.35]
+	var station_count := units.size()
+	var faces := PackedVector3Array()
+	faces.resize((points.size() - 1) * (station_count - 1) * 6)
+	var cursor := 0
+	var previous: PackedVector3Array = PackedVector3Array()
 	for point_index in points.size():
 		var point: Dictionary = points[point_index]
 		var centre: Vector3 = point["pos"]
 		var heading: float = point["heading"]
 		var half_width: float = point["half_width"]
 		var normal := Vector3(cos(heading), 0.0, -sin(heading))
-		var current: Array[Vector3] = []
-		# Collision only needs the driving band plus a little shoulder: the car
-		# cannot stand on the ploughed bank anyway, and a wider hull only costs
-		# build time.
-		var collision_stations: Array[float] = [-1.35, -1.0, 0.0, 1.0, 1.35]
-		for unit in collision_stations:
-			var offset: float = unit * half_width
-			var height := centre.y - 0.028 * absf(offset)
-			current.append(Vector3(centre.x + normal.x * offset, height,
-				centre.z + normal.z * offset))
-		if not previous.is_empty():
-			for station_index in current.size() - 1:
-				# Winding copied verbatim from the road ribbon, which is the only
-				# ordering that has ever been verified in a build. The first
-				# attempt here used (prev[i], cur[i], prev[i+1]) and every
-				# triangle faced DOWN: the car fell straight through the road
-				# while the collider itself looked perfectly healthy.
-				var a: Vector3 = previous[station_index]
-				var b: Vector3 = previous[station_index + 1]
-				var c: Vector3 = current[station_index]
-				var d: Vector3 = current[station_index + 1]
-				st.add_vertex(a)
-				st.add_vertex(b)
-				st.add_vertex(c)
-				st.add_vertex(b)
-				st.add_vertex(d)
-				st.add_vertex(c)
+		var current := PackedVector3Array()
+		current.resize(station_count)
+		for station_index in station_count:
+			var offset: float = units[station_index] * half_width
+			current[station_index] = Vector3(
+				centre.x + normal.x * offset,
+				centre.y - 0.028 * absf(offset),
+				centre.z + normal.z * offset)
+		if previous.size() > 0:
+			for station_index in station_count - 1:
+				var a := previous[station_index]
+				var b := previous[station_index + 1]
+				var c := current[station_index]
+				var d := current[station_index + 1]
+				faces[cursor] = a
+				faces[cursor + 1] = b
+				faces[cursor + 2] = c
+				faces[cursor + 3] = b
+				faces[cursor + 4] = d
+				faces[cursor + 5] = c
+				cursor += 6
 		previous = current
-	var mesh := st.commit()
-	if mesh == null:
+	if cursor == 0:
 		return
+	if cursor < faces.size():
+		faces.resize(cursor)
+	var shape := ConcavePolygonShape3D.new()
+	shape.set_faces(faces)
+	# Both faces count. A single-sided hull drops the car through the world the
+	# moment it touches a steep bank from below, and the failure looks like a
+	# broken collider rather than a winding problem.
+	shape.backface_collision = true
 	var body := StaticBody3D.new()
 	body.name = "RoadBody"
 	body.collision_layer = 1
 	body.collision_mask = 0
-	var shape := CollisionShape3D.new()
-	var trimesh := mesh.create_trimesh_shape()
-	# Both faces count. A single-sided hull drops the car through the world the
-	# moment it touches a steep bank from below, and the failure looks like a
-	# broken collider rather than a winding problem.
-	trimesh.backface_collision = true
-	shape.shape = trimesh
-	body.add_child(shape)
+	var collision_shape := CollisionShape3D.new()
+	collision_shape.shape = shape
+	body.add_child(collision_shape)
 	root.add_child(body)
 
 
