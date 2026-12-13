@@ -47,6 +47,10 @@ jobs:
           python3 -m pip install --quiet numpy
           # The car model must be a real GLB, not a Git LFS pointer.
           python3 winter/tools/stage_car.py
+          # The endless road is pure maths, so its invariants (reversibility,
+          # corner radius, gradient, elevation drift, self-crossing) are checked
+          # here in under a second instead of waiting for the 6-minute Godot run.
+          python3 winter/tools/validate_road.py
           python3 winter/tools/generate_winter_textures.py
           python3 winter/tools/generate_winter_audio.py
           test -s winter/assets/textures/snow_albedo.png

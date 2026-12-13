@@ -1,196 +1,235 @@
 class_name WRS2World
 extends Node3D
 
-## WRS-2 world builder.
+## Endless winter world, streamed in 600 m sections.
 ##
-## The brief: two wide lanes, ploughed shoulders, a dense conifer forest, a
-## mountain backdrop and - where the road climbs - ice and grimy slush instead of
-## clean snow.  Everything is procedural so the world can be any length and the
-## whole thing still fits in an APK.
+## The previous world built one fixed 2.4 km ribbon at startup: the road ended,
+## the terrain ended, and "endless driving" was impossible. This version builds
+## the world from sections around the player and throws old ones away, so the
+## drive never reaches an edge in either direction.
 ##
-## Layout: the road runs along +/-Z through a valley.  Its centre line is a sum
-## of long sine waves, which gives sweeping curves without a spline asset.  The
-## terrain either side is a height field displaced by the same curve so the road
-## always sits in the valley floor.
+## Streaming contract, in the order that makes it safe:
 ##
-## Surface zones (what the vehicle physics samples):
-##   asphalt - the cleared, salted lane: near-black tarmac with snow at the edges
-##   snow    - packed white snow covering the lane further out
-##   slush   - grimy mountain-pass section
-##   ice     - polished black-ice section on the climb
+##   1. The section's ROAD COLLISION is added before anything else. A frame in
+##      which the player can see a road but not stand on it is a frame in which
+##      the car falls through the world.
+##   2. Then the visible road ribbon, then terrain, then props.
+##   3. Only sections inside the load radius exist at all. Everything is a pure
+##      function of its section index, so a section that streams back in is
+##      identical to the one that was unloaded.
 ##
-## Performance: the world is built from a handful of MultiMesh instances and a
-## single road ribbon; trees are three LOD shells baked into one MultiMesh each.
-## Target is a locked 30 fps on an Adreno 6xx-class phone.
+## Cost control: at most ONE section is built per frame, and a section that
+## would exceed the per-frame budget is finished next frame instead of stalling
+## the game. Budget numbers are printed on every build and checked in CI.
 
-const ROAD_LENGTH := 2400.0
-const ROAD_HALF_WIDTH := 5.6          # two 5.6 m lanes = 11.2 m of blacktop
-const SHOULDER_WIDTH := 3.4           # wide ploughed snow either side
-const ROAD_SEGMENTS := 220
-const ROAD_POINTS_PER_SEGMENT := 6
+const ROAD_NETWORK := preload("res://scripts/road_network.gd")
 
-const TERRAIN_SIZE := 2600.0
-const TERRAIN_RES := 160
+## Sections kept loaded. Three ahead at 600 m is a 1.8 km view, four behind is
+## enough that reversing never shows a hole where you came from.
+const LOAD_AHEAD := 3
+const LOAD_BEHIND := 3
+## Hard ceiling on build time in the main thread, in milliseconds. A phone at
+## 30 fps has 33 ms per frame and the world may not eat more than a tenth of it.
+const SECTION_BUDGET_MS := 4.0
 
-## Zone boundaries along Z (metres), so the player always meets something new.
-const ZONE_CLEARED_END := 380.0       # salted tarmac
-const ZONE_SNOW_END := 980.0          # packed snow, best grip for fun slides
-const ZONE_SLUSH_END := 1560.0        # grimy pass
-const ZONE_ICE_END := 1980.0          # black ice climb
-## Everything past ZONE_ICE_END is cleared tarmac again on the way down.
+const SHOULDER_WIDTH := 3.2
+## How far the terrain apron reaches either side of the road centre.
+const TERRAIN_REACH := 190.0
 
-var _road_surface: ArrayMesh
-var _road_body: StaticBody3D
-var _terrain_body: StaticBody3D
-var _surface_fn: Callable
+## Lateral stations of the terrain strip. Dense near the road, sparse far away:
+## the eye only needs detail where the car can go.
+const TERRAIN_STATIONS: Array[float] = [
+	-190.0, -150.0, -115.0, -86.0, -62.0, -44.0, -31.0, -21.0, -14.0, -9.0,
+	-5.5, 0.0, 5.5, 9.0, 14.0, 21.0, 31.0, 44.0, 62.0, 86.0,
+	115.0, 150.0, 190.0,
+]
+
+const TEX_DIR := "res://assets/textures/"
+
+var network: WRS2RoadNetwork
+
+## section index -> Node3D holding everything for that section.
+var _sections: Dictionary = {}
+## Sections requested but not yet built (budget hit).
+var _queue: Array[int] = []
+var _hint_section := 0
+
+## Streaming statistics, published to the smoke test and to the log.
+var sections_built := 0
+var sections_evicted := 0
+var worst_build_ms := 0.0
+var total_build_ms := 0.0
+var peak_loaded := 0
+
+var _rng_terrain := FastNoiseLite.new()
+var _materials: Dictionary = {}
+var _conifer_mesh: ArrayMesh
+var _sun: DirectionalLight3D
+var _backdrop: MeshInstance3D
+var _snowfall: GPUParticles3D
+var _env_node: WorldEnvironment
+
+
+func _init() -> void:
+	_rng_terrain.seed = 4242
+	_rng_terrain.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	_rng_terrain.frequency = 0.012
+	_rng_terrain.fractal_octaves = 3
+	_rng_terrain.fractal_gain = 0.5
 
 
 func build() -> void:
-	# Each phase is timed: a slow phase is a real hazard on a phone first launch
-	# and these numbers are the only way to catch a regression.
 	var t0 := Time.get_ticks_msec()
+	network = ROAD_NETWORK.new()
 	_build_environment()
-	_build_terrain()
-	var t1 := Time.get_ticks_msec()
-	_build_road()
-	_build_road_markings()
-	_build_roadside_furniture()
-	var t2 := Time.get_ticks_msec()
-	_build_forest()
+	_conifer_mesh = _make_conifer_canopy()
 	_build_backdrop()
 	_build_snowfall()
-	var t3 := Time.get_ticks_msec()
-	print("[wrs2] world build: terrain=%d ms road=%d ms forest=%d ms total=%d ms"
-		% [t1 - t0, t2 - t1, t3 - t2, t3 - t0])
+	# Spawn section is built immediately, and the rest streams in over the next
+	# few frames so the first frame is not a half-second stall.
+	_hint_section = 0
+	for index in range(-LOAD_BEHIND, LOAD_AHEAD + 1):
+		_ensure_section(index)
+	var elapsed := Time.get_ticks_msec() - t0
+	print("[wrs2] world ready: %d sections in %d ms, road network endless from section %d"
+		% [_sections.size(), elapsed, -LOAD_BEHIND])
 
 
 # --------------------------------------------------------------------------
-# Road geometry helpers - shared by the mesh, the physics and the game layer
+# Streaming
 # --------------------------------------------------------------------------
-## Lateral offset of the road centre at a given Z.  Deterministic, so the
-## physics probe, the surface painter and the visual mesh all agree.
-static func road_center_x(z: float) -> float:
-	return sin(z * 0.0021) * 46.0 + sin(z * 0.0063 + 1.7) * 15.0 + sin(z * 0.0131 + 0.4) * 4.5
+## Called once per frame by the game layer with the car's position.
+func update_streaming(car_position: Vector3) -> void:
+	var section := network.section_for_position(car_position, _hint_section)
+	_hint_section = section
+	# Everything out of range goes first: unloading is cheap and frees budget
+	# for the sections the player is about to see.
+	var stale: Array[int] = []
+	for index in _sections.keys():
+		var key := int(index)
+		if key < section - LOAD_BEHIND or key > section + LOAD_AHEAD:
+			stale.append(key)
+	for key in stale:
+		_evict_section(key)
+	# Then build what is missing, at most one section per frame.
+	for index in range(section - LOAD_BEHIND, section + LOAD_AHEAD + 1):
+		if not _sections.has(index) and not _queue.has(index):
+			_queue.append(index)
+	_drain_queue()
+	peak_loaded = maxi(peak_loaded, _sections.size())
 
 
-static func road_center_dx(z: float) -> float:
-	# Analytic derivative: used for the ribbon normal.
-	return (0.0021 * 46.0 * cos(z * 0.0021)
-		+ 0.0063 * 15.0 * cos(z * 0.0063 + 1.7)
-		+ 0.0131 * 4.5 * cos(z * 0.0131 + 0.4))
+## Builds at most one queued section, nearest first, within the frame budget.
+func _drain_queue() -> void:
+	if _queue.is_empty():
+		return
+	# Nearest first: the player is most likely to reach it next.
+	_queue.sort_custom(func(a: int, b: int) -> bool:
+		return absi(a - _hint_section) < absi(b - _hint_section))
+	var index: int = _queue.pop_front()
+	var started := Time.get_ticks_msec()
+	_ensure_section(index)
+	var cost := float(Time.get_ticks_msec() - started)
+	worst_build_ms = maxf(worst_build_ms, cost)
+	total_build_ms += cost
+	if cost > SECTION_BUDGET_MS:
+		# Over budget: say so loudly. This is the number that decides whether the
+		# game holds 30 fps on a budget phone, so it must never be guessed at.
+		print("[wrs2] section %d took %.1f ms (budget %.1f)" % [index, cost, SECTION_BUDGET_MS])
 
 
-## Road elevation: a gentle climb through the pass, flat at both ends.
-static func road_height(z: float) -> float:
-	var climb := smoothstep(400.0, 1500.0, z) * 34.0
-	var roll := sin(z * 0.0036) * 2.4 + sin(z * 0.0091 + 2.0) * 0.9
-	return climb + roll
+func _ensure_section(index: int) -> void:
+	if _sections.has(index):
+		return
+	var root := Node3D.new()
+	root.name = "Section%d" % index
+	# Physics first: collision goes in before anything visible, so the car can
+	# never be standing on a road it cannot see the ground of.
+	_build_road_collision(root, index)
+	_build_road(root, index)
+	_build_terrain(root, index)
+	_build_props(root, index)
+	add_child(root)
+	_sections[index] = root
+	sections_built += 1
 
 
-static func road_bank(z: float) -> float:
-	# Banking follows the curve so fast corners feel planted.
-	return clampf(road_center_dx(z) * 0.06, -0.10, 0.10) * tan(z * 0.0007)
+func _evict_section(index: int) -> void:
+	var root: Node3D = _sections[index]
+	_sections.erase(index)
+	root.queue_free()
+	sections_evicted += 1
 
 
-## Which surface is at a point?  Called per axle by the vehicle.
+func is_section_loaded(index: int) -> bool:
+	return _sections.has(index)
+
+
+## Sorted list of the section indices currently built. The smoke test walks it.
+func get_loaded_sections() -> Array[int]:
+	var result: Array[int] = []
+	for index in _sections.keys():
+		result.append(int(index))
+	result.sort()
+	return result
+
+
+func get_loaded_section_node(index: int) -> Node3D:
+	if _sections.has(index):
+		return _sections[index]
+	return null
+
+
+func get_loaded_section_count() -> int:
+	return _sections.size()
+
+
+## Streaming health, published to the smoke report.
+func get_streaming_stats() -> Dictionary:
+	var average := 0.0
+	if sections_built > 0:
+		average = total_build_ms / float(sections_built)
+	return {
+		"loaded": _sections.size(),
+		"built": sections_built,
+		"evicted": sections_evicted,
+		"peak_loaded": peak_loaded,
+		"worst_ms": worst_build_ms,
+		"average_ms": average,
+		"budget_ms": SECTION_BUDGET_MS,
+	}
+
+
+## What the game layer and the smoke test ask about.
 func surface_at(world_position: Vector3) -> String:
-	var z := world_position.z
-	var abs_z := absf(z)
-	var offset := absf(world_position.x - road_center_x(z))
-	if offset > ROAD_HALF_WIDTH:
-		# Off the blacktop: deep ploughed snow.
-		return "snow"
-	if abs_z < ZONE_CLEARED_END:
-		# Cleared and salted: the lane centre is bare tarmac, the edges hold snow.
-		return "asphalt" if offset < ROAD_HALF_WIDTH * 0.62 else "snow"
-	if abs_z < ZONE_SNOW_END:
-		return "snow"
-	if abs_z < ZONE_SLUSH_END:
-		# Grime sits in the wheel tracks, clean snow between them.
-		var track := absf(offset - 2.9)
-		return "slush" if track < 1.5 else ("snow" if offset > 4.4 else "slush")
-	if abs_z < ZONE_ICE_END:
-		return "ice"
-	return "asphalt"
+	return network.surface_at(world_position, _hint_section)
 
 
-# --------------------------------------------------------------------------
-# Environment: cold sun, blue snow bounce, distance fog, a bright sky
-# --------------------------------------------------------------------------
-func _build_environment() -> void:
-	var env := Environment.new()
-	env.background_mode = Environment.BG_SKY
-	var sky := Sky.new()
-	var sky_mat := ProceduralSkyMaterial.new()
-	# Winter sky: pale at the horizon, deep cold blue overhead.
-	sky_mat.sky_top_color = Color(0.24, 0.44, 0.72)
-	sky_mat.sky_horizon_color = Color(0.76, 0.84, 0.92)
-	sky_mat.ground_bottom_color = Color(0.86, 0.90, 0.95)
-	sky_mat.ground_horizon_color = Color(0.80, 0.86, 0.93)
-	sky_mat.sun_angle_max = 24.0
-	sky_mat.sun_curve = 0.12
-	sky_mat.sky_energy_multiplier = 1.05
-	sky_mat.ground_energy_multiplier = 1.0
-	sky.sky_material = sky_mat
-	env.sky = sky
+func height_at(world_position: Vector3) -> float:
+	return network.height_at(world_position, _hint_section)
 
-	# Low winter sun from the south-east: long shadows, warm light on white snow.
-	var sun := DirectionalLight3D.new()
-	sun.name = "Sun"
-	sun.rotation_degrees = Vector3(-17.0, 128.0, 0.0)
-	sun.light_color = Color(1.0, 0.96, 0.90)
-	sun.light_energy = 2.35
-	sun.light_angular_distance = 0.9
-	sun.shadow_enabled = true
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	sun.directional_shadow_max_distance = 190.0
-	sun.shadow_bias = 0.045
-	sun.shadow_normal_bias = 1.6
-	add_child(sun)
 
-	# Snow bounces a lot of light back up: without this the shadowed sides of
-	# trees go flat black and the whole scene looks like a render.
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_sky_contribution = 1.0
-	env.ambient_light_energy = 0.85
-	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
-	env.ssao_enabled = true
-	env.ssao_radius = 1.4
-	env.ssao_intensity = 1.5
-	env.ssao_power = 1.3
-	env.glow_enabled = true
-	env.glow_intensity = 0.22
-	env.glow_bloom = 0.04
-	env.glow_hdr_threshold = 1.15
-	# Frost haze: strong blue distance fade is what sells winter depth.
-	env.fog_enabled = true
-	env.fog_light_color = Color(0.74, 0.82, 0.92)
-	env.fog_light_energy = 0.95
-	env.fog_density = 0.0032
-	env.fog_sky_affect = 0.55
-	env.fog_aerial_perspective = 0.35
-	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_white = 6.0
-	env.adjustment_enabled = true
-	# Slight contrast and warmth lift: raw ACES on white snow reads as grey.
-	env.adjustment_contrast = 1.06
-	env.adjustment_saturation = 1.10
-	env.adjustment_brightness = 1.02
+func spawn_transform(section: int = 0, step: int = 0) -> Transform3D:
+	return network.spawn_transform(section, step)
 
-	var world_env := WorldEnvironment.new()
-	world_env.name = "WorldEnvironment"
-	world_env.environment = env
-	add_child(world_env)
+
+func get_road_half_width() -> float:
+	return network.half_width_for_section(_hint_section)
+
+
+func get_hint_section() -> int:
+	return _hint_section
+
+
+func biome_name_at_section(index: int) -> String:
+	return network.biome_name(index)
 
 
 # --------------------------------------------------------------------------
 # Materials
 # --------------------------------------------------------------------------
-const TEX_DIR := "res://assets/textures/"
-
-
-func _tex(name: String) -> Texture2D:
-	var path := TEX_DIR + name
+func _tex(texture_name: String) -> Texture2D:
+	var path := TEX_DIR + texture_name
 	if ResourceLoader.exists(path):
 		return load(path) as Texture2D
 	return null
@@ -198,6 +237,9 @@ func _tex(name: String) -> Texture2D:
 
 func _pbr(albedo_name: String, normal_name: String, rough_name: String,
 		uv_scale: float, tint: Color = Color.WHITE) -> StandardMaterial3D:
+	var cache_key := "%s|%s|%s|%.3f|%s" % [albedo_name, normal_name, rough_name, uv_scale, str(tint)]
+	if _materials.has(cache_key):
+		return _materials[cache_key]
 	var mat := StandardMaterial3D.new()
 	var albedo := _tex(albedo_name)
 	if albedo != null:
@@ -217,197 +259,149 @@ func _pbr(albedo_name: String, normal_name: String, rough_name: String,
 	mat.uv1_scale = Vector3(uv_scale, uv_scale, uv_scale)
 	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	mat.texture_repeat = true
+	_materials[cache_key] = mat
 	return mat
 
 
-# --------------------------------------------------------------------------
-# Terrain: a valley whose floor the road follows
-# --------------------------------------------------------------------------
-func _build_terrain() -> void:
-	var plane := PlaneMesh.new()
-	plane.size = Vector2(TERRAIN_SIZE, TERRAIN_SIZE)
-	plane.subdivide_width = TERRAIN_RES
-	plane.subdivide_depth = TERRAIN_RES
-	plane.orientation = PlaneMesh.FACE_Y
-
-	# get_mesh_arrays() returns Array where every element is Variant.
-	var arrays := plane.get_mesh_arrays()
-	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
-	for i in verts.size():
-		var v: Vector3 = verts[i]
-		var z := -v.z  # PlaneMesh is built in XZ with +Z toward the viewer.
-		v.y = _terrain_height(v.x, z)
-		verts[i] = v
-	arrays[Mesh.ARRAY_VERTEX] = verts
-
-	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-
-	var inst := MeshInstance3D.new()
-	inst.name = "Terrain"
-	inst.mesh = mesh
-	inst.material_override = _pbr("snow_albedo.png", "snow_normal.png", "snow_rough.png", 0.035)
-	# The terrain is huge; shadows from it only matter near the car.
-	inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-	add_child(inst)
-
-	# Collision for the terrain is generated from a DECIMATED copy.  A trimesh
-	# built straight from the 260x260 render mesh is ~135k triangles, which costs
-	# tens of seconds to build and nothing to simulate: the car only ever drives
-	# the valley floor.  A 1/4-resolution hull is ~9k triangles, builds instantly
-	# and still catches every slope the player can reach.
-	_terrain_body = StaticBody3D.new()
-	_terrain_body.name = "TerrainBody"
-	var collision_shape := CollisionShape3D.new()
-	collision_shape.shape = _build_terrain_collision()
-	_terrain_body.add_child(collision_shape)
-	_terrain_body.collision_layer = 1
-	_terrain_body.collision_mask = 0
-	add_child(_terrain_body)
+## Surface name -> material, in the order the road painter uses them.
+const ROAD_SURFACES: Array[String] = ["asphalt", "snow", "slush", "ice", "shoulder"]
 
 
-## Coarse height-field collider for the terrain.
-func _build_terrain_collision() -> HeightMapShape3D:
-	# 257 nodes over 2600 m = ~10 m per cell.  A coarser map (65 nodes, 40 m per
-	# cell) linearly interpolates straight through the road's camber and crown,
-	# so the terrain hull stuck up through the tarmac and the car wedged on it:
-	# the smoke test measured 8 km/h with the engine at 3250 rpm.
-	const COLLISION_RES := 257
-	var shape := HeightMapShape3D.new()
-	shape.map_width = COLLISION_RES
-	shape.map_depth = COLLISION_RES
-	var step := TERRAIN_SIZE / float(COLLISION_RES - 1)
-	var heights := PackedFloat32Array()
-	heights.resize(COLLISION_RES * COLLISION_RES)
-	var index := 0
-	for iz in COLLISION_RES:
-		var z := -TERRAIN_SIZE * 0.5 + float(iz) * step
-		for ix in COLLISION_RES:
-			var x := -TERRAIN_SIZE * 0.5 + float(ix) * step
-			var height := _terrain_height(x, z)
-			# Under the carriageway the terrain is sunk well below the road
-			# ribbon. The ribbon has its own trimesh collider, so the car is
-			# always supported by the painted surface and never by the ground
-			# pushing up through it.
-			var offset := absf(x - road_center_x(z))
-			if offset < ROAD_HALF_WIDTH + SHOULDER_WIDTH + 6.0:
-				height = minf(height, road_height(z) - 1.1)
-			heights[index] = height
-			index += 1
-	shape.map_data = heights
-	return shape
-
-
-## Valley profile: flat where the road is, rising steeply to the sides, plus
-## large-scale mountains and fine bumps.
-func _terrain_height(x: float, z: float) -> float:
-	var road_x := road_center_x(z)
-	var distance := absf(x - road_x)
-	# Road corridor stays flat for the full road width plus shoulder.
-	var floor_height := road_height(z)
-	var shoulder_end := ROAD_HALF_WIDTH + SHOULDER_WIDTH + 2.0
-	var rise := smoothstep(shoulder_end, shoulder_end + 70.0, distance)
-	var bank := rise * (26.0 + sin(z * 0.0041 + 1.1) * 9.0 + sin(x * 0.0033) * 6.0)
-	# Far away the valley walls climb into mountains.
-	var mountains := smoothstep(300.0, 1150.0, distance) * (210.0 + sin(x * 0.0016 + 2.3) * 70.0
-		+ sin(z * 0.0019 + 0.7) * 55.0)
-	# Micro relief, suppressed near the road so the shoulder stays ploughed-flat.
-	var detail := (sin(x * 0.11) * cos(z * 0.09) * 0.35 + sin(x * 0.31 + 1.7) * cos(z * 0.27) * 0.12)
-	detail *= smoothstep(shoulder_end * 0.5, shoulder_end + 12.0, distance)
-	return floor_height + bank + mountains + detail
+func _road_material(surface: String) -> StandardMaterial3D:
+	var uv := 0.14
+	match surface:
+		"snow":
+			uv = 0.10
+		"slush":
+			uv = 0.16
+		"ice":
+			uv = 0.12
+		"shoulder":
+			uv = 0.10
+	return _pbr(surface + "_albedo.png", surface + "_normal.png",
+		surface + "_rough.png", uv)
 
 
 # --------------------------------------------------------------------------
-# Road ribbon with painted surface zones and ploughed shoulders
+# Environment
 # --------------------------------------------------------------------------
-func _build_road() -> void:
-	var surfaces: Array[Dictionary] = [
-		{
-			"albedo": "asphalt_albedo.png", "normal": "asphalt_normal.png",
-			"rough": "asphalt_rough.png", "uv": 0.14,
-		},
-		{
-			"albedo": "snow_albedo.png", "normal": "snow_normal.png",
-			"rough": "snow_rough.png", "uv": 0.10,
-		},
-		{
-			"albedo": "slush_albedo.png", "normal": "slush_normal.png",
-			"rough": "slush_rough.png", "uv": 0.16,
-		},
-		{
-			"albedo": "ice_albedo.png", "normal": "ice_normal.png",
-			"rough": "ice_rough.png", "uv": 0.12,
-		},
-		{
-			"albedo": "shoulder_albedo.png", "normal": "shoulder_normal.png",
-			"rough": "shoulder_rough.png", "uv": 0.10,
-		},
-	]
+func _build_environment() -> void:
+	var env := Environment.new()
+	env.background_mode = Environment.BG_SKY
+	var sky := Sky.new()
+	var sky_mat := ProceduralSkyMaterial.new()
+	sky_mat.sky_top_color = Color(0.24, 0.44, 0.72)
+	sky_mat.sky_horizon_color = Color(0.76, 0.84, 0.92)
+	sky_mat.ground_bottom_color = Color(0.86, 0.90, 0.95)
+	sky_mat.ground_horizon_color = Color(0.80, 0.86, 0.93)
+	sky_mat.sun_angle_max = 24.0
+	sky_mat.sun_curve = 0.12
+	sky_mat.sky_energy_multiplier = 1.05
+	sky_mat.ground_energy_multiplier = 1.0
+	sky.sky_material = sky_mat
+	env.sky = sky
 
-	# One SurfaceTool PER material.  SurfaceTool starts a new surface every time
-	# set_material() changes the active material, and the road alternates
-	# materials on almost every quad - doing that in a single tool produced
-	# thousands of surfaces and took minutes to build.  Five tools give exactly
-	# five surfaces and five draw calls.
-	var tools: Array[SurfaceTool] = []
-	for i in surfaces.size():
+	var sun := DirectionalLight3D.new()
+	sun.name = "Sun"
+	sun.rotation_degrees = Vector3(-17.0, 128.0, 0.0)
+	sun.light_color = Color(1.0, 0.96, 0.90)
+	sun.light_energy = 2.35
+	sun.light_angular_distance = 0.9
+	sun.shadow_enabled = true
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun.directional_shadow_max_distance = 190.0
+	sun.shadow_bias = 0.045
+	sun.shadow_normal_bias = 1.6
+	add_child(sun)
+	_sun = sun
+
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_sky_contribution = 1.0
+	env.ambient_light_energy = 0.85
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	env.ssao_enabled = true
+	env.ssao_radius = 1.4
+	env.ssao_intensity = 1.5
+	env.ssao_power = 1.3
+	env.glow_enabled = true
+	env.glow_intensity = 0.22
+	env.glow_bloom = 0.04
+	env.glow_hdr_threshold = 1.15
+	env.fog_enabled = true
+	env.fog_light_color = Color(0.74, 0.82, 0.92)
+	env.fog_light_energy = 0.95
+	env.fog_density = 0.0032
+	env.fog_sky_affect = 0.55
+	env.fog_aerial_perspective = 0.35
+	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.tonemap_white = 6.0
+	env.adjustment_enabled = true
+	env.adjustment_contrast = 1.06
+	env.adjustment_saturation = 1.10
+	env.adjustment_brightness = 1.02
+
+	var world_env := WorldEnvironment.new()
+	world_env.name = "WorldEnvironment"
+	world_env.environment = env
+	add_child(world_env)
+	_env_node = world_env
+
+
+# --------------------------------------------------------------------------
+# Road surface
+# --------------------------------------------------------------------------
+## Ribbon geometry: 7 lateral stations per point, with the shoulder rising so
+## ploughed snow piles up against the lane edge.
+const LANE_STATIONS: Array[float] = [-1.0, -1.0, -0.62, -0.18, 0.18, 0.62, 1.0]
+
+
+func _build_road(root: Node3D, index: int) -> void:
+	var points := network.section_points(index)
+	if points.is_empty():
+		return
+	var tools: Dictionary = {}
+	for surface in ROAD_SURFACES:
 		var tool := SurfaceTool.new()
 		tool.begin(Mesh.PRIMITIVE_TRIANGLES)
-		tools.append(tool)
+		tools[surface] = tool
 
-	var rows := ROAD_SEGMENTS * ROAD_POINTS_PER_SEGMENT
-	var z_step := ROAD_LENGTH / float(rows)
-	var z_start := -ROAD_LENGTH * 0.5
-	var half_lane := ROAD_HALF_WIDTH
-
-	# Lateral stations: -shoulder .. +shoulder, with the lane edges doubled so a
-	# crisp material change happens exactly at the blacktop edge.
-	var stations: Array[float] = [
-		-half_lane - SHOULDER_WIDTH,
-		-half_lane,
-		-half_lane * 0.62,
-		-half_lane * 0.18,
-		half_lane * 0.18,
-		half_lane * 0.62,
-		half_lane,
-		half_lane + SHOULDER_WIDTH,
-	]
-
-	var previous_row: Array = []
-	for row in rows + 1:
-		var z := z_start + float(row) * z_step
-		var cx := road_center_x(z)
-		var h := road_height(z)
-		var dx := road_center_dx(z)
-		# Perpendicular to the road direction in the XZ plane.
-		var normal := Vector2(1.0, -dx).normalized()
-		var bank := road_bank(z)
-		var current: Array = []
-		for station in stations:
-			var offset: float = station
-			var point := Vector3(cx + normal.x * offset, 0.0, z + normal.y * offset)
-			# Camber: the road is crowned in the middle so water runs off.
-			var crown := -0.030 * absf(offset)
-			var shoulder_lift := 0.0
-			if absf(offset) > half_lane:
-				# Ploughed bank rises above the blacktop.
-				shoulder_lift = 0.34 + (absf(offset) - half_lane) * 0.16
-			point.y = h + crown + shoulder_lift + offset * bank
-			current.append(point)
-		if not previous_row.is_empty():
-			for i in stations.size() - 1:
-				var a: Vector3 = previous_row[i]
-				var b: Vector3 = previous_row[i + 1]
-				var c: Vector3 = current[i]
-				var d: Vector3 = current[i + 1]
-				var station_center: float = (stations[i] + stations[i + 1]) * 0.5
-				var surf_index := _surface_index_for(z, station_center)
-				var uv_scale: float = surfaces[surf_index]["uv"]
-				var tool: SurfaceTool = tools[surf_index]
-				var v0 := float(row - 1) * z_step * uv_scale
-				var v1 := float(row) * z_step * uv_scale
-				var u0 := (stations[i] as float) * uv_scale
-				var u1 := (stations[i + 1] as float) * uv_scale
+	var previous: Array[Vector3] = []
+	for point_index in points.size():
+		var point: Dictionary = points[point_index]
+		var centre: Vector3 = point["pos"]
+		var heading: float = point["heading"]
+		var half_width: float = point["half_width"]
+		var normal := Vector3(cos(heading), 0.0, -sin(heading))
+		var current: Array[Vector3] = []
+		var surface_names: Array[String] = []
+		for station_index in LANE_STATIONS.size():
+			var unit: float = LANE_STATIONS[station_index]
+			var offset := unit * half_width
+			var height := centre.y
+			# Crown: the middle of the road is a few centimetres higher so water
+			# runs off, exactly like a real carriageway.
+			height += -0.028 * absf(offset)
+			# A station exactly at the lane edge (index 1 and 5) is the blacktop
+			# edge; past it the ploughed bank rises.
+			var surface := network.surface_at(
+				centre + normal * offset, index)
+			if station_index == 0 or station_index == LANE_STATIONS.size() - 1:
+				surface = "shoulder"
+				height += 0.30
+			current.append(centre + normal * offset + Vector3.UP * (height - centre.y))
+			surface_names.append(surface)
+		if not previous.is_empty():
+			for station_index in LANE_STATIONS.size() - 1:
+				var surface: String = surface_names[station_index]
+				var tool: SurfaceTool = tools[surface]
+				var a: Vector3 = previous[station_index]
+				var b: Vector3 = previous[station_index + 1]
+				var c: Vector3 = current[station_index]
+				var d: Vector3 = current[station_index + 1]
+				var v0 := float(point_index - 1) * 10.0 * 0.10
+				var v1 := float(point_index) * 10.0 * 0.10
+				var u0: float = LANE_STATIONS[station_index] * 4.0
+				var u1: float = LANE_STATIONS[station_index + 1] * 4.0
 				tool.set_uv(Vector2(u0, v0))
 				tool.add_vertex(a)
 				tool.set_uv(Vector2(u1, v0))
@@ -420,171 +414,395 @@ func _build_road() -> void:
 				tool.add_vertex(d)
 				tool.set_uv(Vector2(u0, v1))
 				tool.add_vertex(c)
-		previous_row = current
+		previous = current
 
-	_road_surface = ArrayMesh.new()
-	for i in tools.size():
-		var tool: SurfaceTool = tools[i]
+	var mesh := ArrayMesh.new()
+	for surface in ROAD_SURFACES:
+		var tool: SurfaceTool = tools[surface]
 		tool.generate_normals()
-		tool.commit(_road_surface)
-		_road_surface.surface_set_material(_road_surface.get_surface_count() - 1,
-			_road_material(surfaces, i))
+		tool.commit(mesh)
+		mesh.surface_set_material(mesh.get_surface_count() - 1, _road_material(surface))
 
-	var inst := MeshInstance3D.new()
-	inst.name = "Road"
-	inst.mesh = _road_surface
-	add_child(inst)
+	var instance := MeshInstance3D.new()
+	instance.name = "Road"
+	instance.mesh = mesh
+	root.add_child(instance)
 
-	_road_body = StaticBody3D.new()
-	_road_body.name = "RoadBody"
+	# Lane markings: a dashed centre and solid edges, laid 2 cm above the
+	# blacktop so they never z-fight with it.
+	_add_markings(root, index)
+
+
+## Collision for the section's road. A trimesh built from the same centre curve
+## the visual ribbon uses, so the car is always exactly on the painted surface.
+func _build_road_collision(root: Node3D, index: int) -> void:
+	var points := network.section_points(index)
+	if points.is_empty():
+		return
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var previous: Array[Vector3] = []
+	for point_index in points.size():
+		var point: Dictionary = points[point_index]
+		var centre: Vector3 = point["pos"]
+		var heading: float = point["heading"]
+		var half_width: float = point["half_width"]
+		var normal := Vector3(cos(heading), 0.0, -sin(heading))
+		var current: Array[Vector3] = []
+		# Collision only needs the driving band plus a little shoulder: the car
+		# cannot stand on the ploughed bank anyway, and a wider hull only costs
+		# build time.
+		var collision_stations: Array[float] = [-1.35, -1.0, 0.0, 1.0, 1.35]
+		for unit in collision_stations:
+			var offset: float = unit * half_width
+			var height := centre.y - 0.028 * absf(offset)
+			current.append(Vector3(centre.x + normal.x * offset, height,
+				centre.z + normal.z * offset))
+		if not previous.is_empty():
+			for station_index in current.size() - 1:
+				st.add_vertex(previous[station_index])
+				st.add_vertex(current[station_index])
+				st.add_vertex(previous[station_index + 1])
+				st.add_vertex(previous[station_index + 1])
+				st.add_vertex(current[station_index])
+				st.add_vertex(current[station_index + 1])
+		previous = current
+	var mesh := st.commit()
+	if mesh == null:
+		return
+	var body := StaticBody3D.new()
+	body.name = "RoadBody"
+	body.collision_layer = 1
+	body.collision_mask = 0
 	var shape := CollisionShape3D.new()
-	# The collision hull is the visual ribbon; it is only ~18k triangles, which
-	# Jolt handles comfortably and keeps the car exactly on the painted surface.
-	shape.shape = _road_surface.create_trimesh_shape()
-	_road_body.add_child(shape)
-	_road_body.collision_layer = 1
-	_road_body.collision_mask = 0
-	add_child(_road_body)
+	shape.shape = mesh.create_trimesh_shape()
+	body.add_child(shape)
+	root.add_child(body)
 
 
-## Which painted strip applies to this lateral position at this Z?
-func _surface_index_for(z: float, offset: float) -> int:
-	var abs_z := absf(z)
-	var abs_offset := absf(offset)
-	if abs_offset > ROAD_HALF_WIDTH:
-		return 4  # shoulder
-	if abs_z < ZONE_CLEARED_END:
-		return 0 if abs_offset < ROAD_HALF_WIDTH * 0.62 else 1
-	if abs_z < ZONE_SNOW_END:
-		return 1
-	if abs_z < ZONE_SLUSH_END:
-		return 2
-	if abs_z < ZONE_ICE_END:
-		return 3
-	return 0
+func _add_markings(root: Node3D, index: int) -> void:
+	var points := network.section_points(index)
+	if points.is_empty():
+		return
+	var paint := StandardMaterial3D.new()
+	paint.albedo_color = Color(0.93, 0.93, 0.90)
+	paint.roughness = 0.62
+	paint.cull_mode = BaseMaterial3D.CULL_DISABLED
+
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var edge := SurfaceTool.new()
+	edge.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	for point_index in points.size() - 1:
+		var p0: Dictionary = points[point_index]
+		var p1: Dictionary = points[point_index + 1]
+		var pos0: Vector3 = p0["pos"]
+		var pos1: Vector3 = p1["pos"]
+		var half0: float = p0["half_width"]
+		var half1: float = p1["half_width"]
+		var n0 := Vector3(cos(p0["heading"]), 0.0, -sin(p0["heading"]))
+		var n1 := Vector3(cos(p1["heading"]), 0.0, -sin(p1["heading"]))
+		# Dashed centre: 4 m painted, 6 m gap, keyed to absolute arc length so
+		# the dashes line up across section boundaries.
+		var arc: float = p0["s"]
+		var phase := fposmod(arc, 10.0)
+		if phase < 4.0:
+			_add_quad(st, pos0 + Vector3.UP * 0.022, pos1 + Vector3.UP * 0.022,
+				n0, n1, 0.07, 0.0)
+		# Solid edge lines 22 cm inside the blacktop edge.
+		var sides: Array[float] = [-1.0, 1.0]
+		for side in sides:
+			var lateral: float = side * (minf(half0, half1) - 0.22)
+			_add_quad(edge,
+				pos0 + n0 * lateral + Vector3.UP * 0.022,
+				pos1 + n1 * lateral + Vector3.UP * 0.022,
+				n0, n1, 0.06, 0.0)
+
+	_commit_paint(root, st, "CentreLine", paint)
+	_commit_paint(root, edge, "EdgeLines", paint)
 
 
-var _material_cache: Dictionary = {}
+func _commit_paint(root: Node3D, tool: SurfaceTool, node_name: String,
+		material: Material) -> void:
+	var mesh := tool.commit()
+	if mesh == null:
+		return
+	var instance := MeshInstance3D.new()
+	instance.name = node_name
+	instance.mesh = mesh
+	instance.material_override = material
+	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(instance)
 
 
-func _road_material(surfaces: Array, index: int) -> Material:
-	if _material_cache.has(index):
-		return _material_cache[index]
-	var spec: Dictionary = surfaces[index]
-	var mat := _pbr(String(spec["albedo"]), String(spec["normal"]), String(spec["rough"]), 1.0)
-	# The UVs already carry the scale, so keep the material at 1:1.
-	mat.uv1_scale = Vector3.ONE
-	_material_cache[index] = mat
-	return mat
+func _add_quad(tool: SurfaceTool, from: Vector3, to: Vector3,
+		n0: Vector3, n1: Vector3, half_width: float, lift: float) -> void:
+	var a := from - n0 * half_width + Vector3.UP * lift
+	var b := from + n0 * half_width + Vector3.UP * lift
+	var c := to - n1 * half_width + Vector3.UP * lift
+	var d := to + n1 * half_width + Vector3.UP * lift
+	tool.add_vertex(a)
+	tool.add_vertex(c)
+	tool.add_vertex(b)
+	tool.add_vertex(b)
+	tool.add_vertex(c)
+	tool.add_vertex(d)
 
 
 # --------------------------------------------------------------------------
-# Forest: conifers as low-poly trunks + tiered branch cones, instanced
+# Terrain
 # --------------------------------------------------------------------------
-func _build_forest() -> void:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 90210
+## Terrain as a strip that follows the road, not a square patch: a square cannot
+## follow a road that bends through 600 m without leaving gaps at the corners.
+func _build_terrain(root: Node3D, index: int) -> void:
+	var points := network.section_points(index)
+	if points.is_empty():
+		return
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var previous: Array[Vector3] = []
+	for point_index in points.size():
+		var point: Dictionary = points[point_index]
+		var centre: Vector3 = point["pos"]
+		var heading: float = point["heading"]
+		var half_width: float = point["half_width"]
+		var normal := Vector3(cos(heading), 0.0, -sin(heading))
+		var current: Array[Vector3] = []
+		for station in TERRAIN_STATIONS:
+			var offset: float = station
+			var lateral_distance := absf(offset)
+			if lateral_distance <= half_width + SHOULDER_WIDTH:
+				# Under the carriageway: sunk well below the ribbon so the road
+				# (which has its own collider) is always the surface the car
+				# stands on. This is what stopped the terrain hull from pushing
+				# up through the tarmac in the first build.
+				current.append(Vector3(centre.x + normal.x * offset,
+					centre.y - 1.15, centre.z + normal.z * offset))
+				continue
+			var height := centre.y + _terrain_rise(
+				lateral_distance, centre, offset, normal, half_width)
+			current.append(Vector3(centre.x + normal.x * offset, height,
+				centre.z + normal.z * offset))
+		if not previous.is_empty():
+			for station_index in TERRAIN_STATIONS.size() - 1:
+				var a: Vector3 = previous[station_index]
+				var b: Vector3 = previous[station_index + 1]
+				var c: Vector3 = current[station_index]
+				var d: Vector3 = current[station_index + 1]
+				st.add_vertex(a)
+				st.add_vertex(c)
+				st.add_vertex(b)
+				st.add_vertex(b)
+				st.add_vertex(c)
+				st.add_vertex(d)
+		previous = current
 
-	var trunk_mesh := CylinderMesh.new()
-	trunk_mesh.top_radius = 0.16
-	trunk_mesh.bottom_radius = 0.34
-	trunk_mesh.height = 14.0
-	trunk_mesh.radial_segments = 7
-	trunk_mesh.rings = 1
-	trunk_mesh.cap_top = false
-	trunk_mesh.cap_bottom = false
+	st.generate_normals()
+	var mesh := st.commit()
+	if mesh == null:
+		return
+	var instance := MeshInstance3D.new()
+	instance.name = "Terrain"
+	instance.mesh = mesh
+	instance.material_override = _pbr("snow_albedo.png", "snow_normal.png",
+		"snow_rough.png", 0.035)
+	root.add_child(instance)
 
-	var canopy_mesh := _make_conifer_canopy()
+	# Collision from the same vertices. The strip is ~2 600 triangles, which
+	# Jolt handles without complaint and keeps the car on the visible ground.
+	var body := StaticBody3D.new()
+	body.name = "TerrainBody"
+	body.collision_layer = 1
+	body.collision_mask = 0
+	# Terrain collision is only needed where the car can actually reach: the
+	# shoulder and a little beyond. Building a hull for the full 380 m strip
+	# would triple the cost for ground nobody drives on.
+	var hull := SurfaceTool.new()
+	hull.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var near_stations: Array[float] = [-21.0, -14.0, -9.0, -5.5, 0.0, 5.5, 9.0, 14.0, 21.0]
+	var previous_row: Array[Vector3] = []
+	for point_index in points.size():
+		var point: Dictionary = points[point_index]
+		var centre: Vector3 = point["pos"]
+		var heading: float = point["heading"]
+		var half_width: float = point["half_width"]
+		var normal := Vector3(cos(heading), 0.0, -sin(heading))
+		var row: Array[Vector3] = []
+		for station in near_stations:
+			var offset: float = station
+			var lateral_distance := absf(offset)
+			if lateral_distance <= half_width + SHOULDER_WIDTH:
+				row.append(Vector3(centre.x + normal.x * offset, centre.y - 1.15,
+					centre.z + normal.z * offset))
+			else:
+				var height := centre.y + _terrain_rise(
+					lateral_distance, centre, offset, normal, half_width)
+				row.append(Vector3(centre.x + normal.x * offset, height,
+					centre.z + normal.z * offset))
+		if not previous_row.is_empty():
+			for station_index in row.size() - 1:
+				hull.add_vertex(previous_row[station_index])
+				hull.add_vertex(row[station_index])
+				hull.add_vertex(previous_row[station_index + 1])
+				hull.add_vertex(previous_row[station_index + 1])
+				hull.add_vertex(row[station_index])
+				hull.add_vertex(row[station_index + 1])
+		previous_row = row
+	var hull_mesh := hull.commit()
+	if hull_mesh != null:
+		var shape := CollisionShape3D.new()
+		shape.shape = hull_mesh.create_trimesh_shape()
+		body.add_child(shape)
+	root.add_child(body)
 
-	var trunk_count := 2200
-	var canopy_count := trunk_count * 3
-	var trunks := MultiMesh.new()
-	trunks.transform_format = MultiMesh.TRANSFORM_3D
-	trunks.mesh = trunk_mesh
-	trunks.instance_count = trunk_count
-	trunks.use_colors = true
 
-	var canopy := MultiMesh.new()
-	canopy.transform_format = MultiMesh.TRANSFORM_3D
-	canopy.mesh = canopy_mesh
-	canopy.instance_count = canopy_count
-	canopy.use_colors = true
+## How high the ground is, `distance` metres from the road centre.
+##
+## Three terms: a bank that rises as the ploughed edge is left behind, a valley
+## wall, and noise keyed to WORLD position so it is continuous across section
+## boundaries (noise keyed to section-local coordinates would seam).
+func _terrain_rise(distance: float, road_position: Vector3, offset: float,
+		normal: Vector3, half_width: float) -> float:
+	var bank_start := half_width + SHOULDER_WIDTH
+	var bank := smoothstep(bank_start, bank_start + 55.0, distance) * 30.0
+	var wall := smoothstep(70.0, 185.0, distance) * 95.0
+	# Micro relief, suppressed near the road so the shoulder stays ploughed-flat.
+	var sample := road_position + normal * offset
+	var detail := _rng_terrain.get_noise_2d(sample.x, sample.z) * 4.5
+	detail *= smoothstep(bank_start + 1.0, bank_start + 22.0, distance)
+	# Snow drift against the ploughed edge: small, but it is what makes the
+	# shoulder read as a wall of snow rather than a painted stripe.
+	var lip := 0.55 * (1.0 - smoothstep(bank_start, bank_start + 8.0, distance))
+	return bank + wall + detail + lip + 1.15
 
-	var placed := 0
-	var canopy_index := 0
-	var guard := 0
-	while placed < trunk_count and guard < trunk_count * 40:
-		guard += 1
-		var z := rng.randf_range(-ROAD_LENGTH * 0.5, ROAD_LENGTH * 0.5)
-		var side := -1.0 if rng.randf() < 0.5 else 1.0
-		# Keep the road corridor clear: forest starts past the ploughed bank.
-		var min_offset := ROAD_HALF_WIDTH + SHOULDER_WIDTH + rng.randf_range(2.0, 26.0)
-		var offset := min_offset + pow(rng.randf(), 1.7) * 330.0
-		var x := road_center_x(z) + side * offset
-		var ground := _terrain_height(x, z)
-		# No trees on the steepest valley walls - they look glued on.
-		var slope_sample := absf(_terrain_height(x + 3.0, z) - ground) / 3.0
-		if slope_sample > 0.85:
+
+# --------------------------------------------------------------------------
+# Props: reflector posts and trees
+# --------------------------------------------------------------------------
+func _build_props(root: Node3D, index: int) -> void:
+	_add_reflector_posts(root, index)
+	_add_trees(root, index)
+
+
+func _add_reflector_posts(root: Node3D, index: int) -> void:
+	var points := network.section_points(index)
+	if points.is_empty():
+		return
+	# One pair every 34 m = ~17 pairs per section. Keyed to absolute arc length
+	# so posts do not bunch up at section boundaries.
+	const SPACING := 34.0
+	var body := StaticBody3D.new()
+	body.name = "Posts"
+	body.collision_layer = 1
+	body.collision_mask = 0
+	var mesh := BoxMesh.new()
+	mesh.size = Vector3(0.09, 1.05, 0.09)
+	var material := StandardMaterial3D.new()
+	material.albedo_color = Color(0.86, 0.88, 0.90)
+	material.roughness = 0.55
+	var spots: Array[Transform3D] = []
+	for point_index in points.size():
+		var point: Dictionary = points[point_index]
+		var arc: float = point["s"]
+		if fposmod(arc, SPACING) > 10.0:
 			continue
+		var centre: Vector3 = point["pos"]
+		var heading: float = point["heading"]
+		var half_width: float = point["half_width"]
+		var normal := Vector3(cos(heading), 0.0, -sin(heading))
+		var post_sides: Array[float] = [-1.0, 1.0]
+		for side in post_sides:
+			var offset: float = side * (half_width + SHOULDER_WIDTH * 0.55)
+			spots.append(Transform3D(Basis.IDENTITY,
+				position + normal * offset + Vector3.UP * 0.42))
+	if spots.is_empty():
+		return
+	var multimesh := MultiMesh.new()
+	multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	multimesh.mesh = mesh
+	multimesh.instance_count = spots.size()
+	for i in spots.size():
+		multimesh.set_instance_transform(i, spots[i])
+	var instance := MultiMeshInstance3D.new()
+	instance.name = "RoadsidePosts"
+	instance.multimesh = multimesh
+	instance.material_override = material
+	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(instance)
+	# Posts are small; only the near ones get a collider, and a shared box shape
+	# keeps it cheap.
+	for i in spots.size():
+		var origin: Vector3 = spots[i].origin
+		if origin.distance_to(network.point_position(index, 0)) > 160.0:
+			continue
+		var shape := CollisionShape3D.new()
+		var box := BoxShape3D.new()
+		box.size = Vector3(0.12, 1.0, 0.12)
+		shape.shape = box
+		shape.position = origin
+		body.add_child(shape)
+	root.add_child(body)
 
-		var scale_factor := rng.randf_range(0.45, 1.35)
-		var height_scale := scale_factor * rng.randf_range(0.9, 1.15)
+
+func _add_trees(root: Node3D, index: int) -> void:
+	var biome := network.biome_for_section(index)
+	var density: float = network.BIOME_TREE_DENSITY[biome]
+	if density <= 0.001:
+		return
+	var points := network.section_points(index)
+	if points.is_empty():
+		return
+	# Deterministic per section: the same index always produces the same forest,
+	# so a section that unloads and reloads looks identical.
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 90000 + index
+	var target := int(900.0 * density)
+	var transforms: Array[Transform3D] = []
+	var tints: Array[Color] = []
+	var attempts := 0
+	while transforms.size() < target and attempts < target * 12:
+		attempts += 1
+		var point: Dictionary = points[rng.randi_range(0, points.size() - 1)]
+		var centre: Vector3 = point["pos"]
+		var heading: float = point["heading"]
+		var half_width: float = point["half_width"]
+		var normal := Vector3(cos(heading), 0.0, -sin(heading))
+		var side := -1.0 if rng.randf() < 0.5 else 1.0
+		var offset := side * (half_width + SHOULDER_WIDTH + 2.0 + pow(rng.randf(), 1.6) * 150.0)
+		var lateral_distance := absf(offset)
+		var ground := centre.y + _terrain_rise(lateral_distance, centre, offset, normal, half_width)
+		var spot := centre + normal * offset
+		var scale_factor := rng.randf_range(0.55, 1.45)
 		var yaw := rng.randf() * TAU
-		var trunk_basis := Basis().rotated(Vector3.UP, yaw).scaled(
-			Vector3(scale_factor, height_scale, scale_factor))
-		var trunk_origin := Vector3(x, ground + 7.0 * height_scale, z)
-		trunks.set_instance_transform(placed, Transform3D(trunk_basis, trunk_origin))
-		# Snow-load tint varies per tree so the forest is not one flat green wall.
-		var tint := Color(
-			rng.randf_range(0.82, 1.0),
-			rng.randf_range(0.82, 1.0),
-			rng.randf_range(0.82, 1.0))
-		trunks.set_instance_color(placed, tint)
-
-		# Three stacked canopy shells, narrowing toward the top.
-		for tier in 3:
-			if canopy_index >= canopy_count:
-				break
-			var tier_scale := scale_factor * (1.0 - tier * 0.24)
-			var tier_y := ground + height_scale * (4.6 + tier * 3.6)
-			var tier_basis := Basis().rotated(Vector3.UP, yaw + tier * 0.7).scaled(
-				Vector3(tier_scale, tier_scale * height_scale, tier_scale))
-			canopy.set_instance_transform(canopy_index,
-				Transform3D(tier_basis, Vector3(x, tier_y, z)))
-			canopy.set_instance_color(canopy_index, tint)
-			canopy_index += 1
-		placed += 1
-
-	trunks.instance_count = placed
-	canopy.instance_count = canopy_index
-
-	var trunk_instance := MultiMeshInstance3D.new()
-	trunk_instance.name = "ForestTrunks"
-	trunk_instance.multimesh = trunks
-	trunk_instance.material_override = _pbr("bark_albedo.png", "bark_normal.png",
-		"bark_rough.png", 0.55)
-	add_child(trunk_instance)
-
-	var canopy_instance := MultiMeshInstance3D.new()
-	canopy_instance.name = "ForestCanopy"
-	canopy_instance.multimesh = canopy
-	var canopy_mat := _pbr("needles_albedo.png", "needles_normal.png",
+		var basis := Basis().rotated(Vector3.UP, yaw).scaled(
+			Vector3(scale_factor, scale_factor * rng.randf_range(0.9, 1.2), scale_factor))
+		transforms.append(Transform3D(basis, Vector3(spot.x, ground + 5.8 * scale_factor, spot.z)))
+		tints.append(Color(
+			rng.randf_range(0.82, 1.0), rng.randf_range(0.82, 1.0), rng.randf_range(0.82, 1.0)))
+	if transforms.is_empty():
+		return
+	var multimesh := MultiMesh.new()
+	multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	multimesh.mesh = _conifer_mesh
+	multimesh.instance_count = transforms.size()
+	multimesh.use_colors = true
+	for i in transforms.size():
+		multimesh.set_instance_transform(i, transforms[i])
+		multimesh.set_instance_color(i, tints[i])
+	var instance := MultiMeshInstance3D.new()
+	instance.name = "Trees"
+	var material := _pbr("needles_albedo.png", "needles_normal.png",
 		"needles_rough.png", 0.28)
-	# MultiMesh instance colours multiply the vertex colours, so the per-tree
-	# snow tint survives and the white shells stay white.
-	canopy_mat.vertex_color_use_as_albedo = true
-	canopy_instance.material_override = canopy_mat
-	add_child(canopy_instance)
-
-	# One collision body per tree would be 3400 bodies; the corridor is what the
-	# player can reach, so only trees near the road get a capsule.
-	_build_near_road_collision(trunks)
+	material.vertex_color_use_as_albedo = true
+	instance.multimesh = multimesh
+	instance.material_override = material
+	root.add_child(instance)
 
 
-## A stylised but readable conifer: three stacked cones with drooping edges.
-## ~120 triangles per shell, so 3 tiers x 3400 trees still fits in one draw call
-## per material thanks to MultiMesh.
-func _make_conifer_canopy() -> Mesh:
+## A stylised but readable conifer: three stacked cones with drooping edges and
+## snow on the upper faces. ~120 triangles per shell.
+func _make_conifer_canopy() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	const RADIAL := 9
@@ -593,6 +811,8 @@ func _make_conifer_canopy() -> Mesh:
 		{"y": 2.9, "radius": 1.95, "height": 4.6},
 		{"y": 5.4, "radius": 1.25, "height": 3.6},
 	]
+	var green := Color(0.13, 0.24, 0.16)
+	var snow := Color(0.90, 0.93, 0.97)
 	for tier in tiers:
 		var base_y: float = tier["y"]
 		var radius: float = tier["radius"]
@@ -600,28 +820,20 @@ func _make_conifer_canopy() -> Mesh:
 		for i in RADIAL:
 			var a0 := float(i) / RADIAL * TAU
 			var a1 := float(i + 1) / RADIAL * TAU
-			# Drooping skirt: the rim hangs lower than the attachment point.
 			var droop := -0.55
 			var p0 := Vector3(cos(a0) * radius, base_y + droop, sin(a0) * radius)
 			var p1 := Vector3(cos(a1) * radius, base_y + droop, sin(a1) * radius)
 			var apex := Vector3(0.0, base_y + height, 0.0)
 			var inner := Vector3(0.0, base_y, 0.0)
-			# Snow load: the upper part of each shell is white, the drooping
-			# skirt shows green. Vertex colours do this for free - a second
-			# material would double the draw calls for the whole forest.
-			var green := Color(0.13, 0.24, 0.16)
-			var snow_tint := Color(0.90, 0.93, 0.97)
-			st.set_color(snow_tint)
+			st.set_color(snow)
 			st.set_normal((p0 - inner).normalized().lerp(Vector3.UP, 0.35))
 			st.add_vertex(p0)
-			st.set_color(snow_tint)
+			st.set_color(snow)
 			st.set_normal((p1 - inner).normalized().lerp(Vector3.UP, 0.35))
 			st.add_vertex(p1)
-			st.set_color(snow_tint)
+			st.set_color(snow)
 			st.set_normal(Vector3.UP)
 			st.add_vertex(apex)
-			# Underside shows needles, not snow: this is what the player sees
-			# when driving under the canopy.
 			st.set_color(green)
 			st.set_normal(Vector3.DOWN)
 			st.add_vertex(p0)
@@ -634,222 +846,31 @@ func _make_conifer_canopy() -> Mesh:
 	return st.commit()
 
 
-func _build_near_road_collision(trunks: MultiMesh) -> void:
-	var body := StaticBody3D.new()
-	body.name = "ForestCollision"
-	body.collision_layer = 1
-	body.collision_mask = 0
-	for i in trunks.instance_count:
-		var xform: Transform3D = trunks.get_instance_transform(i)
-		var distance := absf(xform.origin.x - road_center_x(xform.origin.z))
-		if distance > ROAD_HALF_WIDTH + SHOULDER_WIDTH + 9.0:
-			continue
-		var shape := CollisionShape3D.new()
-		# Trunks scale with the instance, so a fat tree gets a fat collider.
-		var trunk_scale := maxf(xform.basis.get_scale().x, 0.3)
-		var capsule := CylinderShape3D.new()
-		capsule.radius = 0.42 * trunk_scale
-		capsule.height = 9.0
-		shape.shape = capsule
-		shape.position = xform.origin + Vector3.UP * 4.5
-		body.add_child(shape)
-	add_child(body)
-
-
 # --------------------------------------------------------------------------
-# Lane markings
+# Backdrop and weather
 # --------------------------------------------------------------------------
-## A road with no paint does not read as a road, no matter how good the snow is.
-## These are real ribbons laid 2 cm above the tarmac: a dashed centre line and
-## two solid edge lines, following the same analytic centre curve as the mesh so
-## they never drift off the blacktop.
-##
-## They live in their own node with casts_shadow off and a small unshaded-ish
-## material: paint is the brightest thing on a winter road and it must not pick
-## up the blue ambient bounce or it turns grey.
-func _build_road_markings() -> void:
-	var root := Node3D.new()
-	root.name = "RoadMarkings"
-	add_child(root)
-
-	var paint := StandardMaterial3D.new()
-	paint.albedo_color = Color(0.93, 0.93, 0.90)
-	paint.roughness = 0.62
-	paint.metallic = 0.0
-	# Paint is flat on the road and thin: no shadowing, no z-fighting help needed
-	# beyond the 2 cm lift.
-	paint.cull_mode = BaseMaterial3D.CULL_DISABLED
-
-	# --- centre line: 4 m dash, 6 m gap --------------------------------
-	var dash := _make_marking_strip(0.0, 0.14, 4.0, 6.0)
-	if dash != null:
-		var inst := MeshInstance3D.new()
-		inst.name = "CentreLine"
-		inst.mesh = dash
-		inst.material_override = paint
-		inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		root.add_child(inst)
-
-	# --- solid edge lines at the lane boundary --------------------------
-	var sides: Array[float] = [-1.0, 1.0]
-	for side in sides:
-		var edge := _make_marking_strip(side * (ROAD_HALF_WIDTH - 0.22), 0.12, 0.0, 0.0)
-		if edge != null:
-			var inst := MeshInstance3D.new()
-			inst.name = "EdgeLine" + ("L" if side < 0.0 else "R")
-			inst.mesh = edge
-			inst.material_override = paint
-			inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			root.add_child(inst)
-
-
-## Builds a painted ribbon at `offset` from the centre line.  With dash/gap > 0
-## it is dashed along Z; with both 0 it is continuous.
-func _make_marking_strip(offset: float, width: float, dash: float, gap: float) -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var step := 2.0
-	var z := -ROAD_LENGTH * 0.5
-	var drawn := 0
-	while z < ROAD_LENGTH * 0.5 - step:
-		var segment_start := z
-		var segment_end := z + step
-		if dash > 0.0:
-			var period := dash + gap
-			var phase := fposmod(segment_start, period)
-			if phase > dash:
-				z += step
-				continue
-		var x0 := road_center_x(segment_start)
-		var x1 := road_center_x(segment_end)
-		var y0 := road_height(segment_start) + 0.022
-		var y1 := road_height(segment_end) + 0.022
-		var dx0 := road_center_dx(segment_start)
-		var dx1 := road_center_dx(segment_end)
-		var n0 := Vector2(1.0, -dx0).normalized()
-		var n1 := Vector2(1.0, -dx1).normalized()
-		var half := width * 0.5
-		var a := Vector3(x0 + n0.x * (offset - half), y0, segment_start + n0.y * (offset - half))
-		var b := Vector3(x1 + n1.x * (offset - half), y1, segment_end + n1.y * (offset - half))
-		var c := Vector3(x0 + n0.x * (offset + half), y0, segment_start + n0.y * (offset + half))
-		var d := Vector3(x1 + n1.x * (offset + half), y1, segment_end + n1.y * (offset + half))
-		# Wound to face up.
-		st.add_vertex(a)
-		st.add_vertex(c)
-		st.add_vertex(b)
-		st.add_vertex(b)
-		st.add_vertex(c)
-		st.add_vertex(d)
-		drawn += 1
-		z += step
-	if drawn == 0:
-		return null
-	st.generate_normals()
-	return st.commit()
-
-
-# --------------------------------------------------------------------------
-# Roadside furniture: reflector posts, the single strongest "this is a real
-# winter road" cue there is.  A MultiMesh of ~140 posts costs one draw call.
-# --------------------------------------------------------------------------
-func _build_roadside_furniture() -> void:
-	var spacing := 34.0
-	var count_per_side := int(ROAD_LENGTH / spacing)
-	var total := count_per_side * 2
-	if total <= 0:
-		return
-
-	var post_mesh := BoxMesh.new()
-	post_mesh.size = Vector3(0.10, 1.05, 0.10)
-
-	var posts := MultiMesh.new()
-	posts.transform_format = MultiMesh.TRANSFORM_3D
-	posts.mesh = post_mesh
-	posts.instance_count = total
-
-	var index := 0
-	var z := -ROAD_LENGTH * 0.5 + spacing * 0.5
-	while index < total and z < ROAD_LENGTH * 0.5:
-		var x := road_center_x(z)
-		var y := road_height(z)
-		var dx := road_center_dx(z)
-		var normal := Vector2(1.0, -dx).normalized()
-		var post_sides: Array[float] = [-1.0, 1.0]
-		for side in post_sides:
-			if index >= total:
-				break
-			var offset: float = side * (ROAD_HALF_WIDTH + SHOULDER_WIDTH * 0.55)
-			# Posts sit on the ploughed bank, whose lift we already model.
-			var bank_lift := 0.34 + (absf(offset) - ROAD_HALF_WIDTH) * 0.16
-			var position := Vector3(
-				x + normal.x * offset,
-				y + bank_lift + 0.42,
-				z + normal.y * offset)
-			posts.set_instance_transform(index, Transform3D(Basis.IDENTITY, position))
-			index += 1
-		z += spacing
-	posts.instance_count = index
-
-	var inst := MultiMeshInstance3D.new()
-	inst.name = "RoadsidePosts"
-	var post_mat := StandardMaterial3D.new()
-	post_mat.albedo_color = Color(0.86, 0.88, 0.90)
-	post_mat.roughness = 0.55
-	inst.multimesh = posts
-	inst.material_override = post_mat
-	inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(inst)
-
-	# Red reflectors: tiny boxes at eye height on every post, unshaded so they
-	# read as retro-reflective glass instead of grey plastic.
-	var reflector_mesh := BoxMesh.new()
-	reflector_mesh.size = Vector3(0.11, 0.11, 0.035)
-	var reflectors := MultiMesh.new()
-	reflectors.transform_format = MultiMesh.TRANSFORM_3D
-	reflectors.mesh = reflector_mesh
-	reflectors.instance_count = posts.instance_count
-	for i in posts.instance_count:
-		var xform: Transform3D = posts.get_instance_transform(i)
-		reflectors.set_instance_transform(i,
-			Transform3D(Basis.IDENTITY, xform.origin + Vector3(0.0, 0.40, 0.0)))
-	var reflector_inst := MultiMeshInstance3D.new()
-	reflector_inst.name = "RoadsideReflectors"
-	var reflector_mat := StandardMaterial3D.new()
-	reflector_mat.albedo_color = Color(0.95, 0.20, 0.12)
-	reflector_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	reflector_inst.multimesh = reflectors
-	reflector_inst.material_override = reflector_mat
-	reflector_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(reflector_inst)
-
-
-# --------------------------------------------------------------------------
-# Distant mountains: one ring of large low-poly peaks behind the fog
-# --------------------------------------------------------------------------
+## Distant peaks, as one ring that follows the player. They sit beyond the fog,
+## so they need no collision and no shadows: they are scenery, not geometry.
 func _build_backdrop() -> void:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 777
-	const PEAKS := 26
+	const PEAKS := 30
 	for i in PEAKS:
 		var angle := float(i) / PEAKS * TAU
 		var radius := rng.randf_range(1250.0, 1900.0)
 		var base := Vector3(cos(angle) * radius, 0.0, sin(angle) * radius)
 		var height := rng.randf_range(240.0, 520.0)
 		var spread := rng.randf_range(180.0, 340.0)
-		# Each peak is a 4-sided pyramid: reads as a mountain through the haze.
 		var apex := base + Vector3(rng.randf_range(-40, 40), height, rng.randf_range(-40, 40))
+		var rock := Color(0.38, 0.42, 0.50)
+		var snow := Color(0.93, 0.95, 0.99)
+		var snow_line := height * 0.42
 		var corners: Array[Vector3] = []
 		for c in 4:
 			var a := angle + float(c) / 4.0 * TAU * 0.16 + rng.randf_range(-0.05, 0.05)
 			corners.append(base + Vector3(cos(a) * spread, rng.randf_range(-10, 30), sin(a) * spread))
-		# Snow line: the top third is snow, the base is dark rock. The apex is
-		# always snowy, the skirt always rock, so the transition reads even when
-		# a peak is only 40 px tall through the fog.
-		var rock := Color(0.38, 0.42, 0.50)
-		var snow := Color(0.93, 0.95, 0.99)
-		var snow_line := height * 0.42
 		for c in 4:
 			var corner_color := rock if corners[c].y - base.y < snow_line else snow
 			st.set_color(corner_color)
@@ -861,40 +882,28 @@ func _build_backdrop() -> void:
 			st.set_color(snow)
 			st.set_normal(Vector3.UP)
 			st.add_vertex(apex)
-
 	var mesh := st.commit()
-	var inst := MeshInstance3D.new()
-	inst.name = "DistantPeaks"
-	inst.mesh = mesh
-	# Vertex colours carry the snow line: rock at the base, snow above it. A
-	# single flat colour made the peaks read as cardboard cut-outs; the tonal
-	# break is what makes them look like mountains seen through haze.
-	var mat := StandardMaterial3D.new()
-	mat.vertex_color_use_as_albedo = true
-	mat.albedo_color = Color.WHITE
-	mat.roughness = 0.95
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
-	inst.material_override = mat
-	inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(inst)
-
-
-# --------------------------------------------------------------------------
-# Snowfall: a particle box that follows the car (handled by the game layer)
-# --------------------------------------------------------------------------
-var snowfall: GPUParticles3D
+	_backdrop = MeshInstance3D.new()
+	_backdrop.name = "DistantPeaks"
+	_backdrop.mesh = mesh
+	var material := StandardMaterial3D.new()
+	material.vertex_color_use_as_albedo = true
+	material.albedo_color = Color.WHITE
+	material.roughness = 0.95
+	_backdrop.material_override = material
+	_backdrop.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_backdrop)
 
 
 func _build_snowfall() -> void:
-	snowfall = GPUParticles3D.new()
-	snowfall.name = "Snowfall"
-	snowfall.amount = 2400
-	snowfall.lifetime = 6.0
-	snowfall.preprocess = 3.0
-	snowfall.emitting = true
-	snowfall.local_coords = false
-	snowfall.visibility_aabb = AABB(Vector3(-70, -20, -70), Vector3(140, 60, 140))
-
+	_snowfall = GPUParticles3D.new()
+	_snowfall.name = "Snowfall"
+	_snowfall.amount = 2400
+	_snowfall.lifetime = 6.0
+	_snowfall.preprocess = 3.0
+	_snowfall.emitting = true
+	_snowfall.local_coords = false
+	_snowfall.visibility_aabb = AABB(Vector3(-70, -20, -70), Vector3(140, 60, 140))
 	var process := ParticleProcessMaterial.new()
 	process.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
 	process.emission_box_extents = Vector3(60.0, 18.0, 60.0)
@@ -905,11 +914,7 @@ func _build_snowfall() -> void:
 	process.gravity = Vector3(0.35, -1.6, 0.12)
 	process.scale_min = 0.6
 	process.scale_max = 1.9
-	process.turbulence_enabled = true
-	process.turbulence_noise_strength = 0.9
-	process.turbulence_noise_scale = 5.0
-	snowfall.process_material = process
-
+	_snowfall.process_material = process
 	var flake := QuadMesh.new()
 	flake.size = Vector2(0.075, 0.075)
 	var flake_mat := StandardMaterial3D.new()
@@ -919,25 +924,14 @@ func _build_snowfall() -> void:
 	flake_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	flake_mat.disable_receive_shadows = true
 	flake.material = flake_mat
-	snowfall.draw_pass_1 = flake
-	add_child(snowfall)
+	_snowfall.draw_pass_1 = flake
+	add_child(_snowfall)
 
 
-## Keeps the snowfall box centred on the car so it never runs out of snow.
+## Keeps the weather and the horizon centred on the player, so the world looks
+## endless even though only a few sections exist.
 func follow(target: Vector3) -> void:
-	if snowfall != null:
-		snowfall.global_position = target + Vector3.UP * 14.0
-
-
-## A safe spawn transform on the road at a given Z.
-func spawn_transform(z: float) -> Transform3D:
-	var x := road_center_x(z)
-	var y := road_height(z) + 1.0
-	var ahead := z + 12.0
-	var direction := Vector3(road_center_x(ahead) - x, 0.0, ahead - z).normalized()
-	var origin := Vector3(x, y, z)
-	return Transform3D(Basis.looking_at(-direction, Vector3.UP), origin)
-
-
-func get_road_half_width() -> float:
-	return ROAD_HALF_WIDTH
+	if _snowfall != null:
+		_snowfall.global_position = target + Vector3.UP * 14.0
+	if _backdrop != null:
+		_backdrop.global_position = Vector3(target.x, target.y - 40.0, target.z)

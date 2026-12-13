@@ -15,7 +15,6 @@ const ENGINE_LOOP := preload("res://assets/audio/engine_loop.wav")
 const TIRE_LOOP := preload("res://assets/audio/tire_snow_loop.wav")
 const WIND_LOOP := preload("res://assets/audio/wind_loop.wav")
 
-const SPAWN_Z := -240.0
 const CAMERA_SCRIPT := preload("res://scripts/wrs2_camera.gd")
 
 var _world: WRS2World
@@ -52,7 +51,8 @@ func _ready() -> void:
 	_vehicle.set_surface_probe(Callable(_world, "surface_at"))
 	_build_vehicle_body()
 	add_child(_vehicle)
-	_vehicle.global_transform = _world.spawn_transform(SPAWN_Z)
+	# The road is endless from section 0 in both directions; spawn on it.
+	_vehicle.global_transform = _world.spawn_transform(0, 0)
 
 	_smoke_stage = "camera-audio"
 	print("[wrs2-smoke] stage ", _smoke_stage)
@@ -178,9 +178,13 @@ func _physics_process(_delta: float) -> void:
 		return
 	if not _smoke_mode:
 		_read_input()
-	# Keep the car from falling through the world if physics ever glitches.
-	if _vehicle.global_position.y < -40.0:
-		_vehicle.reset_to(_world.spawn_transform(SPAWN_Z))
+	# Keep the car from falling through the world if physics ever glitches. The
+	# threshold follows the road's elevation: an endless road climbs, and a fixed
+	# -40 m would fire on a legitimately high mountain pass.
+	if _vehicle.global_position.y < _world.height_at(_vehicle.global_position) - 60.0:
+		var rescue_section := _world.network.section_for_position(
+			_vehicle.global_position, _world.get_hint_section())
+		_vehicle.reset_to(_world.spawn_transform(rescue_section, 0))
 
 
 func _process(delta: float) -> void:
@@ -189,6 +193,8 @@ func _process(delta: float) -> void:
 	_update_audio()
 	_update_touch_telemetry()
 	if _world != null:
+		# Stream sections around the car, then keep weather and horizon on it.
+		_world.update_streaming(_vehicle.global_position)
 		_world.follow(_vehicle.global_position)
 
 
@@ -322,7 +328,9 @@ func _unhandled_input(event: InputEvent) -> void:
 func _on_reset_requested() -> void:
 	if _vehicle == null or _world == null:
 		return
-	_vehicle.reset_to(_world.spawn_transform(_vehicle.global_position.z))
+	var section := _world.network.section_for_position(
+		_vehicle.global_position, _world.get_hint_section())
+	_vehicle.reset_to(_world.spawn_transform(section, 0))
 	_vehicle.snap_camera_hint()
 
 
@@ -355,16 +363,45 @@ func _compact_state(state: Dictionary) -> Dictionary:
 func _run_smoke() -> void:
 	_smoke_stage = "check-world"
 	print("[wrs2-smoke] stage ", _smoke_stage)
-	# 1. World exists with geometry either side of the road.
-	var road := _world.get_node_or_null("Road") as MeshInstance3D
-	var terrain := _world.get_node_or_null("Terrain") as MeshInstance3D
-	var forest := _world.get_node_or_null("ForestCanopy") as MultiMeshInstance3D
-	if road == null or road.mesh == null:
-		_smoke_failures.append("world has no road mesh")
-	if terrain == null or terrain.mesh == null:
-		_smoke_failures.append("world has no terrain mesh")
-	if forest == null or forest.multimesh == null or forest.multimesh.instance_count < 500:
-		_smoke_failures.append("forest is missing or too sparse")
+	# 1. The world is now a ring of streamed sections, so "does it exist" means
+	#    "are the sections around the car loaded, and does the road network keep
+	#    answering far beyond them".
+	var loaded := _world.get_loaded_sections()
+	if loaded.is_empty():
+		_smoke_failures.append("no world sections were loaded")
+	var section_zero := _world.get_loaded_section_node(0)
+	if section_zero == null:
+		_smoke_failures.append("the spawn section was not built")
+	else:
+		var road := section_zero.get_node_or_null("Road") as MeshInstance3D
+		var terrain := section_zero.get_node_or_null("Terrain") as MeshInstance3D
+		var trees := section_zero.get_node_or_null("Trees") as MultiMeshInstance3D
+		if road == null or road.mesh == null:
+			_smoke_failures.append("section 0 has no road mesh")
+		if terrain == null or terrain.mesh == null:
+			_smoke_failures.append("section 0 has no terrain mesh")
+		var road_body := section_zero.get_node_or_null("RoadBody") as StaticBody3D
+		if road_body == null:
+			_smoke_failures.append("section 0 has no road collision")
+		# Trees are biome dependent: the spawn section must have some, or the
+		# forest density parameter is wrong.
+		if trees == null or trees.multimesh == null or trees.multimesh.instance_count < 100:
+			_smoke_failures.append("section 0 has too few trees")
+
+	# The endless claim, checked where it matters: the network must answer for
+	# sections 60 km in each direction, and those answers must be finite.
+	var far_distances: Array[float] = []
+	var far_offsets: Array[int] = [-100, -40, 40, 100]
+	for offset in far_offsets:
+		var far := _world.network.section_points(offset)
+		if far.is_empty():
+			_smoke_failures.append("road network returned nothing at section %d" % offset)
+			continue
+		var first: Dictionary = far[0]
+		var far_position: Vector3 = first["pos"]
+		if not is_finite(far_position.x) or not is_finite(far_position.z):
+			_smoke_failures.append("road network produced a non-finite point at section %d" % offset)
+		far_distances.append(far_position.length())
 
 	_smoke_stage = "check-car"
 	print("[wrs2-smoke] stage ", _smoke_stage)
@@ -409,16 +446,26 @@ func _run_smoke() -> void:
 
 	_smoke_stage = "check-surfaces"
 	print("[wrs2-smoke] stage ", _smoke_stage)
-	# 2. Surface zones must be distinct, and at least one of each must exist.
+	# 2. Every biome must exist in the endless pattern, and the surfaces the
+	#    tyres care about must all be reachable somewhere in the world.
 	var surfaces := {}
-	var probe_zs: Array[float] = [-200.0, 600.0, 1200.0, 1800.0, 2300.0]
-	for z in probe_zs:
-		var point := Vector3(WRS2World.road_center_x(z), WRS2World.road_height(z), z)
-		surfaces[String(_world.surface_at(point))] = true
+	var biomes := {}
+	for section in range(0, 40):
+		biomes[_world.biome_name_at_section(section)] = true
+		var points := _world.network.section_points(section)
+		for step in range(0, points.size(), 7):
+			var point: Dictionary = points[step]
+			var centre: Vector3 = point["pos"]
+			var probe := centre + Vector3(0.9, 0.0, 0.0)
+			surfaces[String(_world.network.surface_at(probe, section))] = true
 	var required_surfaces: Array[String] = ["asphalt", "snow", "slush", "ice"]
 	for required in required_surfaces:
 		if not surfaces.has(required):
 			_smoke_failures.append("road never uses the '%s' surface" % required)
+	var required_biomes: Array[String] = ["forest", "pass", "fields", "lake", "village"]
+	for required in required_biomes:
+		if not biomes.has(required):
+			_smoke_failures.append("biome '%s' never appears in the world" % required)
 
 	_smoke_stage = "check-physics"
 	print("[wrs2-smoke] stage ", _smoke_stage)
@@ -444,7 +491,7 @@ func _run_smoke() -> void:
 	# contact_monitor off (the wheels hold it up, it never touches the road), so
 	# a body list here would only ever be empty and would prove nothing.
 	var body_y := _vehicle.global_position.y
-	var road_y := WRS2World.road_height(_vehicle.global_position.z)
+	var road_y := _world.height_at(_vehicle.global_position)
 	var travelled := start.distance_to(_vehicle.global_position)
 	var drive_state := _vehicle.get_drive_state()
 	# A car that reaches 80 km/h in 5 s from its own torque has working gears.
@@ -476,7 +523,7 @@ func _run_smoke() -> void:
 		_smoke_failures.append("wheel load %.0f N does not match the car's weight %.0f N"
 			% [total_normal, expected])
 	# Ride height: the body sits on its springs, not sunk into the road.
-	var ride_delta := _vehicle.global_position.y - WRS2World.road_height(_vehicle.global_position.z)
+	var ride_delta := _vehicle.global_position.y - _world.height_at(_vehicle.global_position)
 	if ride_delta < 0.25 or ride_delta > 1.2:
 		_smoke_failures.append("ride height %.2f m is wrong" % ride_delta)
 
@@ -546,8 +593,9 @@ func _run_smoke() -> void:
 		_smoke_failures.append("touch controller never received an event")
 
 	var report := {
-		"road_vertices": road.mesh.surface_get_array_len(0) if road != null and road.mesh != null else 0,
-		"trees": forest.multimesh.instance_count if forest != null and forest.multimesh != null else 0,
+		"streaming": _world.get_streaming_stats(),
+		"biomes": biomes.keys(),
+		"far_sections_m": far_distances,
 		"surfaces": surfaces.keys(),
 		"travelled_m": travelled,
 		"peak_speed_kmh": peak_speed * 3.6,
