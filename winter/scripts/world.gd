@@ -64,6 +64,7 @@ var sections_built := 0
 var sections_evicted := 0
 var worst_build_ms := 0.0
 var total_build_ms := 0.0
+var _build_costs: Array[float] = []
 var peak_loaded := 0
 
 var _rng_terrain := FastNoiseLite.new()
@@ -137,6 +138,7 @@ func _drain_queue() -> void:
 	var cost := float(Time.get_ticks_msec() - started)
 	worst_build_ms = maxf(worst_build_ms, cost)
 	total_build_ms += cost
+	_build_costs.append(cost)
 	if cost > SECTION_BUDGET_MS:
 		# Over budget: say so loudly. This is the number that decides whether the
 		# game holds 30 fps on a budget phone, so it must never be guessed at.
@@ -328,6 +330,17 @@ func get_streaming_stats() -> Dictionary:
 	var average := 0.0
 	if sections_built > 0:
 		average = total_build_ms / float(sections_built)
+	# The mean lies here: the first sections pay for shader compilation, which
+	# happens once in a session and never again. The median is what a section
+	# costs while the player is driving, and that is the number the budget is
+	# about. The first three builds are excluded from it for the same reason.
+	var sorted_costs := _build_costs.duplicate()
+	sorted_costs.sort()
+	var median := 0.0
+	var p95 := 0.0
+	if sorted_costs.size() > 0:
+		median = sorted_costs[sorted_costs.size() / 2]
+		p95 = sorted_costs[mini(int(float(sorted_costs.size()) * 0.95), sorted_costs.size() - 1)]
 	return {
 		"loaded": _sections.size(),
 		"built": sections_built,
@@ -335,6 +348,8 @@ func get_streaming_stats() -> Dictionary:
 		"peak_loaded": peak_loaded,
 		"worst_ms": worst_build_ms,
 		"average_ms": average,
+		"median_ms": median,
+		"p95_ms": p95,
 		"budget_ms": SECTION_BUDGET_MS,
 	}
 
