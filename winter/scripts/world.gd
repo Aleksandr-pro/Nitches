@@ -206,6 +206,8 @@ func update_streaming(car_position: Vector3) -> void:
 			_queue.append(index)
 	_drain_queue()
 	peak_loaded = maxi(peak_loaded, _sections.size())
+	# Scenery last: the road is what the car needs this frame.
+	_drain_forest()
 
 
 ## Builds at most one queued section, nearest first, within the frame budget.
@@ -539,6 +541,8 @@ func get_streaming_stats() -> Dictionary:
 		"phase_p95": [ _p95(_road_costs), _p95(_terrain_costs),
 			_p95(_prop_costs), _p95(_attach_costs) ],
 		"slowest_drive": _slowest_drive(),
+		"forest_pending": _forest_queue.size(),
+		"forest_worst_frame_ms": forest_worst_frame_ms,
 		"budget_ms": SECTION_BUDGET_MS,
 	}
 
@@ -1140,7 +1144,8 @@ func _build_props(root: Node3D, index: int) -> void:
 	var t0 := Time.get_ticks_usec()
 	_add_reflector_posts(root, index)
 	var t1 := Time.get_ticks_usec()
-	_add_trees(root, index)
+	# The forest is queued, not built: see _queue_forest.
+	_queue_forest(root, index)
 	var t2 := Time.get_ticks_usec()
 	_prop_split_last = [_span_ms(t0, t1), _span_ms(t1, t2)]
 
@@ -1214,37 +1219,87 @@ func _add_reflector_posts(root: Node3D, index: int) -> void:
 		root.add_child(body)
 
 
-func _add_trees(root: Node3D, index: int) -> void:
-	var biome := network.biome_for_section(index)
-	var density: float = network.BIOME_TREE_DENSITY[biome]
-	if density <= 0.001:
-		return
+## The forest is built over several frames, not inside the section frame.
+##
+## Nine hundred conifers are 4 ms of median section cost and up to 30 ms when
+## the runner is busy - posts, by comparison, cost 0.1 ms for thirty-four of
+## them. The road, the terrain and the collider have to exist the moment the
+## section is added; the trees do not, because at 100 km/h the first frames
+## after a section is built are still two hundred metres away from it.
+##
+## So the section queues its forest and the queue is drained a chunk at a time
+## within a small per-frame budget. Same trees, same seed, same order - the
+## RNG travels with the job, so splitting into chunks does not change the forest.
+## Sixty-four trees is about 2 ms at the measured per-tree cost, so a bad chunk
+## cannot blow a frame on its own; the loop below stops before a second one.
+const FOREST_CHUNK := 64
+const FOREST_FRAME_BUDGET_MS := 2.0
+
+var _forest_queue: Array = []
+var forest_worst_frame_ms := 0.0
+var forest_chunks_built := 0
+
+
+func _queue_forest(root: Node3D, index: int) -> void:
+	var density: float = network.BIOME_TREE_DENSITY[network.biome_for_section(index)]
 	var target := int(900.0 * density)
 	if target <= 0:
-		return
-	var points := network.section_points(index)
-	if points.is_empty():
 		return
 	# Deterministic per section: the same index always produces the same forest,
 	# so a section that unloads and reloads looks identical.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 90000 + index
-	# No rejection loop: the old one drew a random point already on the grid and
-	# retried up to twelve times per tree, and acceptance depended on the biome,
-	# so cost was not proportional to the tree count. Sampling along the section
-	# and across the verge directly gives the same distribution in one pass.
-	#
-	# No untyped Array either. `plain.append()` twelve times per tree boxes every
-	# float into a Variant and grows the array as it goes - the same mistake that
-	# made SurfaceTool cost 5 ms on the road. Pre-sized packed arrays indexed by
-	# cursor cost nothing per write.
+	_forest_queue.append({
+		"root": root,
+		"index": index,
+		"next": 0,
+		"target": target,
+		"rng": rng,
+	})
+
+
+func _drain_forest() -> void:
+	if _forest_queue.is_empty():
+		return
+	var started := Time.get_ticks_usec()
+	while not _forest_queue.is_empty():
+		var job: Dictionary = _forest_queue[0]
+		var root: Node3D = job["root"]
+		var index: int = int(job["index"])
+		# A section can be evicted while its forest is still waiting.
+		if not is_instance_valid(root) or not _sections.has(index):
+			_forest_queue.pop_front()
+			continue
+		_build_forest_chunk(job, root, index)
+		if int(job["next"]) >= int(job["target"]):
+			_forest_queue.pop_front()
+		if _span_ms(started, Time.get_ticks_usec()) >= FOREST_FRAME_BUDGET_MS:
+			break
+	forest_worst_frame_ms = maxf(forest_worst_frame_ms,
+		_span_ms(started, Time.get_ticks_usec()))
+
+
+func _build_forest_chunk(job: Dictionary, root: Node3D, index: int) -> void:
+	var points := network.section_points(index)
+	if points.is_empty():
+		return
+	var target: int = int(job["target"])
+	var next: int = int(job["next"])
+	var count := mini(FOREST_CHUNK, target - next)
+	if count <= 0:
+		return
+	var rng: RandomNumberGenerator = job["rng"]
+	# No untyped Array: twelve append() calls per tree box every float into a
+	# Variant and grow the array as they go - the same mistake that made
+	# SurfaceTool cost 5 ms on the road. Pre-sized packed arrays, written by
+	# cursor, cost nothing per write.
 	var buffer := PackedFloat32Array()
-	buffer.resize(target * 12)
+	buffer.resize(count * 12)
 	var colors := PackedColorArray()
-	colors.resize(target)
+	colors.resize(count)
 	var last := float(points.size() - 1)
-	var cursor := 0
-	for i in target:
+	for n in count:
+		var i := next + n
 		var roll := rng.randf()
 		var along := fposmod(roll * 13.37 + rng.randf() * 0.9, 1.0) * last
 		var low := int(floor(along))
@@ -1269,7 +1324,8 @@ func _add_trees(root: Node3D, index: int) -> void:
 		var y_scale := scale_factor * (0.9 + 0.3 * fposmod(roll * 17.3, 1.0))
 		var cr := cos(yaw) * scale_factor
 		var sr := sin(yaw) * scale_factor
-		# Identity-ish basis: three rows of three, each followed by its origin.
+		var cursor := i * 12
+		# Basis: three rows of three, each followed by its origin.
 		buffer[cursor] = cr
 		buffer[cursor + 1] = 0.0
 		buffer[cursor + 2] = -sr
@@ -1282,23 +1338,24 @@ func _add_trees(root: Node3D, index: int) -> void:
 		buffer[cursor + 9] = 0.0
 		buffer[cursor + 10] = cr
 		buffer[cursor + 11] = spot.z
-		cursor += 12
-		colors[i] = Color(
+		colors[n] = Color(
 			0.82 + 0.18 * fposmod(roll * 3.31, 1.0),
 			0.82 + 0.18 * fposmod(roll * 5.77, 1.0),
 			0.82 + 0.18 * fposmod(roll * 11.3, 1.0))
+	job["next"] = next + count
 	var multimesh := MultiMesh.new()
 	multimesh.transform_format = MultiMesh.TRANSFORM_3D
 	multimesh.mesh = _conifer_mesh
-	multimesh.instance_count = target
+	multimesh.instance_count = count
 	multimesh.use_colors = true
 	multimesh.buffer = buffer
 	multimesh.color_array = colors
 	var instance := MultiMeshInstance3D.new()
-	instance.name = "Trees"
+	instance.name = "Trees%d" % next
 	instance.multimesh = multimesh
 	instance.material_override = _needle_material()
 	root.add_child(instance)
+	forest_chunks_built += 1
 
 
 func _needle_material() -> StandardMaterial3D:
