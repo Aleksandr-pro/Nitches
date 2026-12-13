@@ -375,6 +375,47 @@ func _update_touch_telemetry() -> void:
 # --------------------------------------------------------------------------
 ## Strip the per-wheel array and the wheel material dump from a drive state so
 ## the smoke verdict stays inside the CI annotation limit.
+## Steering that keeps the car pointing down the middle of the road.
+##
+## Looks 25 m ahead along the network and returns a steering input proportional
+## to the heading error. Not a racing line - just enough to stay on the
+## carriageway for the four seconds the drivetrain test needs.
+func _autopilot_steer() -> float:
+	var info := _world.network.nearest(_vehicle.global_position, _world.get_hint_section())
+	if info.is_empty():
+		return 0.0
+	# Point the car along the road where it will be in ~20 m, and add a
+	# correction for how far it has drifted from the centre line. Heading alone
+	# would keep the car parallel to the road but permanently offset; the
+	# lateral term is what brings it back.
+	var section := int(info["section"])
+	var step := int(info["step"])
+	var look_step := step + 2
+	var look_section := section
+	var points := _world.network.section_points(look_section)
+	while look_step >= points.size():
+		look_step -= points.size()
+		look_section += 1
+		points = _world.network.section_points(look_section)
+	var target_point: Dictionary = points[look_step]
+	var road_heading: float = target_point["heading"]
+	var road_forward := Vector3(sin(road_heading), 0.0, cos(road_heading))
+	var forward := -_vehicle.global_transform.basis.z
+	var flat_forward := Vector3(forward.x, 0.0, forward.z).normalized()
+	var cross := flat_forward.cross(road_forward).y
+	var dot := clampf(flat_forward.dot(road_forward), -1.0, 1.0)
+	var heading_error := atan2(cross, dot)
+
+	# Lateral offset: positive means the car is to the left of the centre line.
+	var centre: Vector3 = info["pos"]
+	var lateral_vec := _vehicle.global_position - centre
+	lateral_vec.y = 0.0
+	var right_of_road := Vector3(cos(road_heading), 0.0, -sin(road_heading))
+	var lateral := lateral_vec.dot(right_of_road)
+	var correction := clampf(lateral * 0.09, -0.5, 0.5)
+	return clampf(heading_error * 2.4 + correction, -1.0, 1.0)
+
+
 func _compact_state(state: Dictionary) -> Dictionary:
 	var out := state.duplicate()
 	out.erase("wheels")
@@ -506,16 +547,33 @@ func _run_smoke() -> void:
 	var start := _vehicle.global_position
 	var peak_speed := 0.0
 	var top_gear := 1
+	var worst_offset := 0.0
 	# Drive it through the REAL physics server.  Calling _physics_process() by
 	# hand only queues forces; without a physics step the body never integrates,
 	# which is exactly what an earlier version of this test got wrong.
-	_vehicle.set_input(1.0, 0.0, 0.0, false)
+	# Follow the road instead of holding the wheel straight. An endless road
+	# curves (min radius 55 m), so "full throttle, no steering" drives off the
+	# carriageway within three seconds and the test then measures a crash into
+	# the bank rather than the drivetrain. A simple pure-pursuit autopilot steers
+	# for the road's own heading, exactly like the player would.
 	for i in 240:
+		var heading_error := _autopilot_steer()
+		_vehicle.set_input(1.0, 0.0, heading_error, false)
 		await get_tree().physics_frame
 		var step_state := _vehicle.get_drive_state()
 		peak_speed = maxf(peak_speed, absf(float(step_state.get("speed_mps", 0.0))))
 		top_gear = maxi(top_gear, int(step_state.get("gear", 1)))
+		var info := _world.network.nearest(_vehicle.global_position,
+			_world.get_hint_section())
+		if not info.is_empty():
+			worst_offset = maxf(worst_offset, float(info["distance"]))
 	_vehicle.set_input(0.0, 0.0, 0.0, false)
+	# Staying on the timed route is part of the contract: a car that leaves the
+	# road is not proving the drivetrain works.
+	if worst_offset > 14.0:
+		_smoke_failures.append(
+			"the car left the road while accelerating (%.1f m from the centre line)"
+			% worst_offset)
 	# Contact diagnostics were dropped with the raycast model: the chassis has
 	# contact_monitor off (the wheels hold it up, it never touches the road), so
 	# a body list here would only ever be empty and would prove nothing.
@@ -734,6 +792,7 @@ func _run_smoke() -> void:
 		"far_sections_m": far_distances,
 		"surfaces": surfaces.keys(),
 		"travelled_m": travelled,
+		"worst_road_offset_m": worst_offset,
 		"peak_speed_kmh": peak_speed * 3.6,
 		"top_gear": top_gear,
 

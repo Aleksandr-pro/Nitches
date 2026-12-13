@@ -686,7 +686,13 @@ func _build_terrain(root: Node3D, index: int) -> void:
 	# would triple the cost for ground nobody drives on.
 	var hull := SurfaceTool.new()
 	hull.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var near_stations: Array[float] = [-21.0, -14.0, -9.0, -5.5, 0.0, 5.5, 9.0, 14.0, 21.0]
+	# Reach out to 60 m: the outer stations are what stop a car that leaves the
+	# road at 100 km/h. Everything past 21 m used to be a hole, and that is
+	# exactly where an off-road excursion ends.
+	var near_stations: Array[float] = [
+		-60.0, -44.0, -31.0, -21.0, -14.0, -9.0, -5.5, 0.0,
+		5.5, 9.0, 14.0, 21.0, 31.0, 44.0, 60.0,
+	]
 	var previous_row: Array[Vector3] = []
 	for point_index in points.size():
 		var point: Dictionary = points[point_index]
