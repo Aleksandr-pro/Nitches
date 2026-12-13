@@ -351,7 +351,7 @@ jobs:
                               "[wrs2-smoke] drive", "[wrs2] section",
                               "[wrs2-smoke] route",
                               "[wrs2-diag] drive force", "[wrs2-diag] aero",
-                              "[wrs2-diag] box")):
+                              "[wrs2-diag] box", "[wrs2-diag] surface", "[wrs2-diag] wheel")):
                           print(f"::notice title=WRS-2 diagnostics::{annotation_escape(line[:300])}")
                       elif "[wrs2]" in line and "stage" in line:
                           print(f"::notice title=WRS-2 stage::{annotation_escape(line[:400])}")

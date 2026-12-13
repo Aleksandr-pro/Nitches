@@ -39,7 +39,16 @@ const MIN_RADIUS := 55.0
 ## How many sections of each biome in a row. Two to four sections is 1.2-2.4 km,
 ## which is long enough to feel like a place and short enough that the player
 ## meets a new one every couple of minutes.
+## Biomes along the endless road. The spawn section must be the friendly one:
+## starting a player - or the smoke test's own car - on ice means the very first
+## thing the game does is fail to find grip, and every launch measurement is
+## taken on the worst surface in the world.
+##
+## Pattern: forest, forest, pass, pass, fields, fields, forest, LAKE, pass,
+## village, village, fields, lake. Index 0 is the spawn section and index 6 the
+## first section ahead, so both are forest.
 const BIOME_PATTERN: Array[int] = [0, 0, 1, 1, 2, 2, 0, 3, 1, 4, 4, 2, 3]
+const SPAWN_BIOME_INDEX := 0
 
 ## Height of the body origin above the road when the car rests on its springs.
 ## Must match the suspension constants in vehicle.gd (REST - REST_COMPRESSION +
@@ -69,6 +78,9 @@ var _min_state := 0
 ## Generated points, index -> Array[Dictionary]. Kept because rebuilding a
 ## section every frame for surface probes would be wasteful.
 var _points: Dictionary = {}
+## One-shot print of how a surface query resolved; used to catch a probe that
+## reports ice on a snow road.
+var _surface_debug := true
 var _point_cache_limit := 80
 
 
@@ -331,6 +343,14 @@ func surface_for_lateral(biome: int, lateral: float, world_position: Vector3,
 ## Which surface is under a point, using the same biome rules the mesh painter
 ## uses, so physics and visuals can never disagree.
 func surface_at(world_position: Vector3, hint_section: int = 0) -> String:
+	if _surface_debug:
+		var debug_info := nearest(world_position, hint_section)
+		if not debug_info.is_empty():
+			print("[wrs2-diag] surface: pos=%s nearest=%s section=%d biome=%d half_width=%.1f dist=%.2f"
+				% [str(world_position.round()), str(debug_info["pos"].round()),
+					int(debug_info["section"]), int(debug_info["biome"]),
+					float(debug_info["half_width"]), float(debug_info["distance"])])
+			_surface_debug = false
 	var info := nearest(world_position, hint_section)
 	if info.is_empty():
 		return "snow"
