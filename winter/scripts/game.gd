@@ -460,6 +460,10 @@ func _run_smoke() -> void:
 	# 1. The world is now a ring of streamed sections, so "does it exist" means
 	#    "are the sections around the car loaded, and does the road network keep
 	#    answering far beyond them".
+	#    Scenery is built over several frames, so finish it before inspecting the
+	#    world: otherwise the check reports the state of the queue, not of the
+	#    world, and fails on a forest that was only one frame from arriving.
+	_world.build_pending_forest()
 	var loaded := _world.get_loaded_sections()
 	if loaded.is_empty():
 		_smoke_failures.append("no world sections were loaded")
@@ -477,11 +481,12 @@ func _run_smoke() -> void:
 		var road_body := section_zero.get_node_or_null("RoadBody") as StaticBody3D
 		if road_body == null:
 			_smoke_failures.append("section 0 has no road collision")
-		# Trees are biome dependent: the spawn section must have some, or the
-		# forest density parameter is wrong. Counted across the section rather
-		# than on one node: the forest is built in chunks over several frames now.
-		if trees == 0:
-			_smoke_failures.append("section 0 has no trees")
+		# Trees are biome dependent: the spawn section must have a forest, or the
+		# density parameter is wrong. Counted across the whole section, because
+		# it is built in chunks, and checked against the real number rather than
+		# "more than zero": 900 trees must arrive, not one.
+		if trees < 100:
+			_smoke_failures.append("section 0 has %d trees, expected a forest" % trees)
 
 	# The endless claim, checked where it matters: the network must answer for
 	# sections 60 km in each direction, and those answers must be finite.
@@ -529,12 +534,9 @@ func _run_smoke() -> void:
 	if orientation == 1 or orientation == 5:
 		_smoke_failures.append("project is set to portrait orientation (%d)" % orientation)
 
-	# Scenery is built over frames, so it has to be proved to arrive: flush the
-	# queue the way the game's own _process would, and count the forest.
+	# Whatever the streaming frames queued while the checks ran is drained here,
+	# so the physics run starts from a world with no scenery left over.
 	_world.build_pending_forest()
-	var spawn_trees := _world.get_section_trees(0)
-	if spawn_trees < 100:
-		_smoke_failures.append("section 0 has %d trees after the forest was flushed" % spawn_trees)
 	if _world.forest_pending() != 0:
 		_smoke_failures.append("forest queue did not empty")
 
