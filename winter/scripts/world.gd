@@ -221,12 +221,17 @@ func probe_route(distance_m: float, spacing_m: float = 25.0) -> Dictionary:
 	var worst_gap := 0.0
 	var worst_gap_at := 0.0
 	var previous_y := INF
+	var worst_gap_collider := ""
 	var travelled := 0.0
 	while travelled < distance_m:
 		var section := int(floor(travelled / WRS2RoadNetwork.SECTION_LENGTH))
 		var within := travelled - float(section) * WRS2RoadNetwork.SECTION_LENGTH
 		ensure_section_loaded(section)
-		var centre := network.point_position_fraction(section, within)
+		# Offset from the 10 m point grid. A ray fired exactly at a grid vertex
+		# sees four triangles meet at a single point and can miss all of them by
+		# an epsilon - a test artefact that looks exactly like a hole in the road
+		# and cost a build to tell apart from the real one.
+		var centre := network.point_position_fraction(section, within + 0.37)
 		samples += 1
 		var from := centre + Vector3.UP * 40.0
 		var query := PhysicsRayQueryParameters3D.create(from, from - Vector3.UP * 80.0, 1)
@@ -234,7 +239,7 @@ func probe_route(distance_m: float, spacing_m: float = 25.0) -> Dictionary:
 		if hit.is_empty():
 			misses += 1
 			if missing.size() < 5:
-				missing.append("s=%.0fm" % travelled)
+				missing.append("s=%.0fm no-hit" % travelled)
 		else:
 			# A seam shows up as the surface being much further from the centre
 			# line than the road's own crown allows.
@@ -243,6 +248,7 @@ func probe_route(distance_m: float, spacing_m: float = 25.0) -> Dictionary:
 			if gap > worst_gap:
 				worst_gap = gap
 				worst_gap_at = travelled
+				worst_gap_collider = str(hit.get("collider", "?"))
 			if previous_y != INF and absf(surface_y - previous_y) > 3.0:
 				misses += 1
 				if missing.size() < 5:
@@ -261,6 +267,7 @@ func probe_route(distance_m: float, spacing_m: float = 25.0) -> Dictionary:
 		"missing": missing,
 		"worst_gap_m": worst_gap,
 		"worst_gap_at_m": worst_gap_at,
+		"worst_gap_collider": worst_gap_collider,
 	}
 
 

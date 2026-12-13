@@ -740,9 +740,10 @@ func _run_smoke() -> void:
 	print("[wrs2-smoke] stage ", _smoke_stage)
 	var route := _world.probe_route(20000.0, 25.0)
 	_route_report = route
-	print("[wrs2-smoke] route: samples=%d misses=%d worst_gap=%.2fm at %.0fm missing=%s"
+	print("[wrs2-smoke] route: samples=%d misses=%d worst_gap=%.2fm at %.0fm on %s missing=%s"
 		% [int(route["samples"]), int(route["misses"]), float(route["worst_gap_m"]),
-			float(route["worst_gap_at_m"]), str(route["missing"])])
+			float(route["worst_gap_at_m"]), str(route["worst_gap_collider"]),
+			str(route["missing"])])
 	if int(route["misses"]) > 0:
 		_smoke_failures.append(
 			"the route has %d holes in 20 km: %s"
