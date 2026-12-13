@@ -82,6 +82,10 @@ var _prop_costs: Array[float] = []
 ## Handing the built section to the renderer. Everything else was timed and this
 ## was not, which is where three unexplained milliseconds of every section were.
 var _attach_costs: Array[float] = []
+## The slowest sections actually driven through, with their split. The worst
+## section of the session is always the loading one, which is not in the budget;
+## without this the only slow sections visible are those that do not count.
+var _drive_samples: Array[Dictionary] = []
 var peak_loaded := 0
 
 var _rng_terrain := FastNoiseLite.new()
@@ -218,49 +222,50 @@ func _drain_queue() -> void:
 func _ensure_section(index: int) -> void:
 	if _sections.has(index):
 		return
-	var build_started := Time.get_ticks_msec()
+	var build_started := Time.get_ticks_usec()
 	var root := Node3D.new()
 	root.name = "Section%d" % index
 	# Physics first: collision goes in before anything visible, so the car can
 	# never be standing on a road it cannot see the ground of.
-	var marks: Array[int] = [Time.get_ticks_msec()]
+	#
+	# Microseconds, not milliseconds. A phase that costs 0.6 ms used to read as
+	# zero or one, and the whole argument about the budget was had over numbers
+	# with a resolution of a millisecond.
+	var marks: Array[int] = [Time.get_ticks_usec()]
 	_build_road_collision(root, index)
-	marks.append(Time.get_ticks_msec())
+	marks.append(Time.get_ticks_usec())
 	_build_road(root, index)
-	marks.append(Time.get_ticks_msec())
+	marks.append(Time.get_ticks_usec())
 	_build_terrain(root, index)
-	marks.append(Time.get_ticks_msec())
+	marks.append(Time.get_ticks_usec())
 	_build_props(root, index)
-	marks.append(Time.get_ticks_msec())
+	marks.append(Time.get_ticks_usec())
 	# Entering the tree is not free: the meshes of the section are handed to the
 	# renderer here, and that cost used to land outside every phase. The phases
 	# summed to 9 ms while the section was billed at 12.
 	add_child(root)
-	marks.append(Time.get_ticks_msec())
+	marks.append(Time.get_ticks_usec())
 	_sections[index] = root
 	sections_built += 1
 	# Per-phase timings. The budget is 4 ms and the median is what has to come down,
 	# so the phases have to be attributable for the sections that are actually
 	# slow, not only for the first few by index.
-	var total: int = int(marks[5]) - int(marks[0])
-	var split := "roadcol=%d road=%d terrain=%d props=%d attach=%d" % [
-		int(marks[1]) - int(marks[0]), int(marks[2]) - int(marks[1]),
-		int(marks[3]) - int(marks[2]), int(marks[4]) - int(marks[3]),
-		int(marks[5]) - int(marks[4])]
+	var split := _phase_split(marks)
+	var total := _span_ms(marks[0], marks[5])
 	_last_split = split
-	if total >= 6:
-		print("[wrs2] slow section %d: %s total=%d ms biome=%d trees=%d"
+	if total >= 6.0:
+		print("[wrs2] slow section %d: %s total=%.2f ms biome=%d trees=%d"
 			% [index, split, total, network.biome_for_section(index),
 				int(900.0 * network.BIOME_TREE_DENSITY[network.biome_for_section(index)])])
 	elif sections_built <= 8:
-		print("[wrs2] section %d: %s total=%d ms" % [index, split, total])
+		print("[wrs2] section %d: %s total=%.2f ms" % [index, split, total])
 
 	# Account for the build here, not in the queue: the route probe and the
 	# initial fill call this directly, and they are the heaviest users of it.
 	# (First attempt appended this to a rewritten anchor and silently did nothing
 	# - the report then showed zero samples for everything, which is at least a
 	# failure that announces itself.)
-	_last_build_cost = float(Time.get_ticks_msec() - build_started)
+	_last_build_cost = _span_ms(build_started, Time.get_ticks_usec())
 	worst_build_ms = maxf(worst_build_ms, _last_build_cost)
 	total_build_ms += _last_build_cost
 	_build_costs.append(_last_build_cost)
@@ -270,13 +275,33 @@ func _ensure_section(index: int) -> void:
 		_worst_phase_split = "%s section=%d built=%d" % [split, index, sections_built]
 	_last_phase_split = _last_split
 	if _measuring_drive:
-		_road_costs.append(float(int(marks[2]) - int(marks[1])))
-		_terrain_costs.append(float(int(marks[3]) - int(marks[2])))
-		_prop_costs.append(float(int(marks[4]) - int(marks[3])))
-		_attach_costs.append(float(int(marks[5]) - int(marks[4])))
+		_road_costs.append(_span_ms(marks[1], marks[2]))
+		_terrain_costs.append(_span_ms(marks[2], marks[3]))
+		_prop_costs.append(_span_ms(marks[3], marks[4]))
+		_attach_costs.append(_span_ms(marks[4], marks[5]))
+		_drive_samples.append({
+			"index": index,
+			"biome": network.biome_for_section(index),
+			"total": _last_build_cost,
+			"road": _span_ms(marks[1], marks[2]),
+			"terrain": _span_ms(marks[2], marks[3]),
+			"props": _span_ms(marks[3], marks[4]),
+			"attach": _span_ms(marks[4], marks[5]),
+		})
 	if _last_build_cost > SECTION_BUDGET_MS:
 		print("[wrs2] section %d took %.1f ms (budget %.1f)"
 			% [index, _last_build_cost, SECTION_BUDGET_MS])
+
+
+static func _span_ms(from_usec: int, to_usec: int) -> float:
+	return float(to_usec - from_usec) / 1000.0
+
+
+static func _phase_split(marks: Array[int]) -> String:
+	return "roadcol=%.2f road=%.2f terrain=%.2f props=%.2f attach=%.2f" % [
+		_span_ms(marks[0], marks[1]), _span_ms(marks[1], marks[2]),
+		_span_ms(marks[2], marks[3]), _span_ms(marks[3], marks[4]),
+		_span_ms(marks[4], marks[5])]
 
 
 func _evict_section(index: int) -> void:
@@ -455,6 +480,23 @@ static func _p95(values: Array[float]) -> float:
 	return sorted[mini(int(float(sorted.size()) * 0.95), sorted.size() - 1)]
 
 
+## The two most expensive sections built while driving, split by phase. Two is
+## the whole annotation budget: the CI log is not readable from the outside, so
+## anything that matters has to fit in the report.
+func _slowest_drive() -> Array[String]:
+	var ranked := _drive_samples.duplicate()
+	ranked.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return float(a["total"]) > float(b["total"]))
+	var result: Array[String] = []
+	for i in mini(2, ranked.size()):
+		var sample: Dictionary = ranked[i]
+		result.append("sec=%d biome=%d total=%.1f road=%.1f terrain=%.1f props=%.1f attach=%.1f"
+			% [int(sample["index"]), int(sample["biome"]), float(sample["total"]),
+				float(sample["road"]), float(sample["terrain"]),
+				float(sample["props"]), float(sample["attach"])])
+	return result
+
+
 func begin_drive_measurement() -> void:
 	_measuring_drive = true
 
@@ -493,6 +535,7 @@ func get_streaming_stats() -> Dictionary:
 			_median(_prop_costs), _median(_attach_costs) ],
 		"phase_p95": [ _p95(_road_costs), _p95(_terrain_costs),
 			_p95(_prop_costs), _p95(_attach_costs) ],
+		"slowest_drive": _slowest_drive(),
 		"budget_ms": SECTION_BUDGET_MS,
 	}
 
