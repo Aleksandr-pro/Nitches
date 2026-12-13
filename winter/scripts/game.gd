@@ -475,9 +475,10 @@ func _smoke_memory() -> void:
 	# Settle first: nodes freed by queue_free() before this point are reclaimed
 	# in the next frames, and counting them as leaked would make the test fail on
 	# its own setup.
+	await _settle_scenery()
+	_world.set_forest_drain(false)
 	for i in 3:
 		await get_tree().process_frame
-	_world.set_forest_drain(true)
 	var before := _memory_snapshot()
 	var sections_before := _world.sections_evicted
 	const STEP := 100.0
@@ -500,7 +501,13 @@ func _smoke_memory() -> void:
 		steps += 1
 	for i in 3:
 		await get_tree().process_frame
+	# The queue itself must be empty at the end: pending jobs are sections the
+	# world is still holding on to, which is the same failure as a leaked node.
+	_world.build_pending_forest()
 	var after := _memory_snapshot()
+	if _world.forest_pending() != 0:
+		_smoke_failures.append(
+			"%d forest jobs were still queued after 20 km" % _world.forest_pending())
 	var sections_evicted := _world.sections_evicted - sections_before
 	print("[wrs2-smoke] memory: walked %.1f km in %d steps, %d sections evicted, nodes %d -> %d, orphans %d -> %d, static %.1f -> %.1f MB"
 		% [travelled / 1000.0, steps, sections_evicted,
@@ -529,6 +536,20 @@ func _smoke_memory() -> void:
 		_smoke_failures.append(
 			"static memory grew %.1f MB over %.1f km"
 			% [memory_growth, travelled / 1000.0])
+
+
+## Yields frames until the world's scenery queue is empty.
+##
+## Every stage that walks or drives the car competes with the forest queue for
+## frames: a stage that runs to completion in one frame starves it, the queue
+## grows, and the next stage inherits a backlog of trees belonging to sections it
+## no longer cares about. The smoke test drives the world through several such
+## stages, so it has to let the queue breathe between them.
+func _settle_scenery(limit: int = 600) -> void:
+	for i in limit:
+		if _world.forest_pending() == 0:
+			return
+		await get_tree().process_frame
 
 
 func _memory_snapshot() -> Dictionary:
@@ -730,6 +751,11 @@ func _compact_state(state: Dictionary) -> Dictionary:
 
 
 func _run_smoke() -> void:
+	# The world built its first sections and queued their forests; let the queue
+	# drain before measuring anything, or every later stage runs behind a backlog
+	# that belongs to the spawn point.
+	await _settle_scenery()
+
 	_smoke_stage = "check-world"
 	print("[wrs2-smoke] stage ", _smoke_stage)
 	# 1. The world is now a ring of streamed sections, so "does it exist" means
