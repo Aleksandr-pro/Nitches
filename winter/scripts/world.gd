@@ -1326,8 +1326,13 @@ func _drain_forest() -> void:
 		if not _sections.has(index):
 			_forest_queue.pop_front()
 			continue
+		var before: int = int(job["next"])
 		_build_forest_chunk(job, _sections[index], index)
-		if int(job["next"]) >= int(job["target"]):
+		# A job that does not advance would be retried for ever. That is not
+		# hypothetical: an out-of-range write aborted the chunk builder before
+		# it could record its progress, and the flush loop below then spun
+		# until the CI job timed out instead of failing with a reason.
+		if int(job["next"]) <= before or int(job["next"]) >= int(job["target"]):
 			_forest_queue.pop_front()
 		if _span_ms(started, Time.get_ticks_usec()) >= FOREST_FRAME_BUDGET_MS:
 			break
@@ -1338,6 +1343,7 @@ func _drain_forest() -> void:
 func _build_forest_chunk(job: Dictionary, root: Node3D, index: int) -> void:
 	var points := network.section_points(index)
 	if points.is_empty():
+		job["next"] = int(job["target"])
 		return
 	var target: int = int(job["target"])
 	var next: int = int(job["next"])
@@ -1355,7 +1361,6 @@ func _build_forest_chunk(job: Dictionary, root: Node3D, index: int) -> void:
 	colors.resize(count)
 	var last := float(points.size() - 1)
 	for n in count:
-		var i := next + n
 		var roll := rng.randf()
 		var along := fposmod(roll * 13.37 + rng.randf() * 0.9, 1.0) * last
 		var low := int(floor(along))
@@ -1380,7 +1385,10 @@ func _build_forest_chunk(job: Dictionary, root: Node3D, index: int) -> void:
 		var y_scale := scale_factor * (0.9 + 0.3 * fposmod(roll * 17.3, 1.0))
 		var cr := cos(yaw) * scale_factor
 		var sr := sin(yaw) * scale_factor
-		var cursor := i * 12
+		# Cursor is local to the chunk: the buffer holds only these trees, while
+		# `i` counts from the start of the section. Writing at i * 12 ran off the
+		# end of every chunk after the first.
+		var cursor := n * 12
 		# Basis: three rows of three, each followed by its origin.
 		buffer[cursor] = cr
 		buffer[cursor + 1] = 0.0
