@@ -251,9 +251,12 @@ func _on_look_released() -> void:
 		_camera.end_look()
 
 
-func _on_camera_mode_changed(_mode: int, label: String) -> void:
+func _on_camera_mode_changed(mode: int, label: String) -> void:
 	if _touch != null:
 		_touch.camera_label = label
+	# Inside the cabin the windscreen must be clear, not tinted.
+	if _car_model != null:
+		_car_model.set_glass_view(mode == WRS2Camera.MODE_COCKPIT)
 
 
 func _update_audio() -> void:
@@ -524,6 +527,11 @@ func _run_smoke() -> void:
 		var to_camera := _camera.global_position - _vehicle.global_position
 		if to_camera.dot(_vehicle.global_transform.basis.z) > 0.9:
 			_smoke_failures.append("cockpit camera sits behind the driver")
+		# Glass must go clear from the inside, or first person is a dark smear.
+		if _car_model != null:
+			var glass := _car_model.get_glass_alpha()
+			if glass > 0.30:
+				_smoke_failures.append("cabin glass is still %.2f opaque" % glass)
 		_camera.set_mode(WRS2Camera.MODE_CHASE)
 		if WRS2Camera.MODE_COUNT < 4:
 			_smoke_failures.append("camera has fewer than four modes")

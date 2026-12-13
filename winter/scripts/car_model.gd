@@ -25,6 +25,9 @@ const WHEEL_NODE_NAMES := ["Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR"]
 
 var root: Node3D
 var spin_nodes: Array[Node3D] = []
+## Glass materials, kept so the cockpit view can make them see-through.
+var _glass_materials: Array[StandardMaterial3D] = []
+var _glass_inside := false
 var steer_nodes: Array[Node3D] = []
 var _spin_angle := 0.0
 var _steer_angle := 0.0
@@ -144,6 +147,29 @@ func _upgrade_material(source: Material) -> Material:
 			pass
 	upgraded.resource_name = mat_name
 	return upgraded
+
+
+## Called when the camera enters or leaves the cabin.  Looking out through a
+## 62% opaque tint is unusable in first person, so the same material becomes
+## almost clear from the inside.  Everything else about the glass is unchanged.
+func set_glass_view(inside: bool) -> void:
+	if inside == _glass_inside:
+		return
+	_glass_inside = inside
+	for material in _glass_materials:
+		if inside:
+			material.albedo_color = Color(0.10, 0.13, 0.17, 0.14)
+			material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		else:
+			material.albedo_color = Color(0.045, 0.06, 0.085, 0.62)
+			material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+
+
+## Alpha of the glass material, for the smoke test.
+func get_glass_alpha() -> float:
+	if _glass_materials.is_empty():
+		return 1.0
+	return _glass_materials[0].albedo_color.a
 
 
 ## World-space length/width of the loaded body, used to size the collider.
