@@ -197,10 +197,15 @@ func section_points(index: int) -> Array[Dictionary]:
 			# more steps to the same place. Two integration paths put the two
 			# ends a few centimetres apart and leave a crack at every seam -
 			# exactly what the 20 km probe found at 1800 m.
-			var end_state := _state_at(index + 1)
+			# Types spelled out: a Dictionary lookup returns Variant in Godot 4.8,
+			# and putting an untyped value into an Array[Dictionary] is a parse
+			# error at load time, which takes the whole world with it.
+			var end_state: Dictionary = _state_at(index + 1)
+			var end_pos: Vector3 = end_state["pos"]
+			var end_heading: float = end_state["heading"]
 			points.append({
-				"pos": end_state["pos"],
-				"heading": float(end_state["heading"]),
+				"pos": end_pos,
+				"heading": end_heading,
 				"biome": biome,
 				"half_width": half_width,
 				"s": s0 + SECTION_LENGTH,
