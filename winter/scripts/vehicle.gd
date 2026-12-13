@@ -165,11 +165,22 @@ const _SLICK := preload("res://scripts/slick_material.gd")
 var _car_model: WRS2CarModel
 ## Set to 6 at startup: prints the first few wheel rays, then stays silent.
 var _diagnostic_frames := 2
+## Prints every wheel's mount, ray and contact for the first few frames: "two of
+## four wheels find ground" is not enough detail to tell a short ray from a
+## misplaced mount.
+var _diagnostic_wheels := 8
 ## Track width measured from the real model; survives the _ready() rebuild.
 var _measured_track := TRACK
 
 
 func _ready() -> void:
+	if _diagnostic_wheels > 0:
+		var body_shape := get_node_or_null("BodyShape") as CollisionShape3D
+		if body_shape == null:
+			print("[wrs2-diag] body: NO BodyShape node")
+		else:
+			print("[wrs2-diag] body: shape=%s pos=%s" % [
+				str(body_shape.shape.get_class()), str(body_shape.position)] )
 	mass = MASS_KG
 	physics_material_override = _SLICK.build()
 	linear_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
@@ -212,6 +223,7 @@ func _build_wheels() -> void:
 ## Turns the wheel-ray diagnostic on for a few frames of smoke runs.
 func enable_ray_diagnostics(enabled: bool) -> void:
 	_diagnostic_frames = 2 if enabled else 0
+	_diagnostic_wheels = 8 if enabled else 0
 
 
 func set_input(throttle: float, brake: float, steer: float, handbrake: bool) -> void:
@@ -359,6 +371,13 @@ func _step_suspension(up: Vector3) -> void:
 			origin, origin - up * ray_length, 1, exclude)
 		query.hit_from_inside = false
 		var hit: Dictionary = space.intersect_ray(query)
+		if _diagnostic_wheels > 0:
+			_diagnostic_wheels -= 1
+			print("[wrs2-diag] wheel %s%s mount=%s origin=%s suspension=%.2f grounded=%s contact=%s"
+				% ["front" if wheel.front else "rear", "L" if wheel.left else "R",
+					str(wheel.mount.round()), str(origin.round()),
+					ray_length, "yes" if not hit.is_empty() else "no",
+					str(wheel.contact_point.round()) if not hit.is_empty() else "-"])
 		if _diagnostic_frames > 0 and wheel.front and wheel.left:
 			# Same ray, three ways: as issued, without the exclusion list, and
 			# very long. This separates "bad parameters" from "no geometry".
