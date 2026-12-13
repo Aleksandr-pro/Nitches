@@ -282,6 +282,13 @@ func is_drift_mode() -> bool:
 ## re-probes the world can disagree with what the physics actually used.
 var _rut_wheels := 0
 var _rut_depth_sum := 0.0
+## How many wheels were in a rut at any one instant since the last reset.
+##
+## The car's four wheels sit at four different points of the road, so a single
+## frame's count on a corner can legitimately be two of four. The question the
+## test asks is "did the whole car run in the grooves", and that is the best
+## frame, not the last one.
+var _rut_best := 0
 
 
 ## Called once per physics frame, after the wheels have been probed.
@@ -293,6 +300,11 @@ func _note_rut_contact() -> void:
 			_rut_wheels += 1
 			depth_sum += wheel.rut_grip
 	_rut_depth_sum = depth_sum
+	_rut_best = maxi(_rut_best, _rut_wheels)
+
+
+func rut_worst_case() -> Dictionary:
+	return {"in_rut": _rut_best, "avg": _rut_depth_sum / maxf(float(_rut_wheels), 1.0)}
 
 
 func rut_report() -> Dictionary:
@@ -305,6 +317,7 @@ func rut_report() -> Dictionary:
 func reset_tracking_stats() -> void:
 	tracking_steer = 0.0
 	tracking_samples = 0
+	_rut_best = 0
 
 
 ## Share of the steering authority the driver was using on average, 0..1, and
