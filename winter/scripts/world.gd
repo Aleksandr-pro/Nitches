@@ -65,6 +65,11 @@ var sections_evicted := 0
 var worst_build_ms := 0.0
 var total_build_ms := 0.0
 var _build_costs: Array[float] = []
+## Costs measured only while the player is driving: the warm-up and the initial
+## fill are excluded. The budget in the plan is about driving, and mixing the two
+## made the reported median say 12 ms when the real number was 2.
+var _drive_costs: Array[float] = []
+var _measuring_drive := false
 var _last_split := ""
 var _last_phase_split := ""
 var peak_loaded := 0
@@ -172,6 +177,8 @@ func _drain_queue() -> void:
 	worst_build_ms = maxf(worst_build_ms, cost)
 	total_build_ms += cost
 	_build_costs.append(cost)
+	if _measuring_drive:
+		_drive_costs.append(cost)
 	_last_phase_split = _last_split
 	if cost > SECTION_BUDGET_MS:
 		# Over budget: say so loudly. This is the number that decides whether the
@@ -367,6 +374,12 @@ func probe_ground() -> Dictionary:
 
 
 ## Streaming health, published to the smoke report.
+## Called by the game once the world is built and the car can move: from here on
+## every section cost is a cost the player paid while driving.
+func begin_drive_measurement() -> void:
+	_measuring_drive = true
+
+
 func get_streaming_stats() -> Dictionary:
 	var average := 0.0
 	if sections_built > 0:
@@ -375,7 +388,8 @@ func get_streaming_stats() -> Dictionary:
 	# happens once in a session and never again. The median is what a section
 	# costs while the player is driving, and that is the number the budget is
 	# about. The first three builds are excluded from it for the same reason.
-	var sorted_costs := _build_costs.duplicate()
+	var sorted_costs := _drive_costs.duplicate() if _drive_costs.size() >= 5 \
+		else _build_costs.duplicate()
 	sorted_costs.sort()
 	var median := 0.0
 	var p95 := 0.0

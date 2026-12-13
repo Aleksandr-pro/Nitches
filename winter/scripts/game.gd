@@ -183,6 +183,10 @@ func _make_loop(stream: AudioStream, volume_db: float) -> AudioStreamPlayer:
 var _spawn_trace := 0
 ## Filled by the 20 km route probe; published in the smoke report.
 var _route_report: Dictionary = {}
+## Frame times collected during the driving part of the smoke, in ms.
+var _frame_times: Array[float] = []
+var _frame_clock := 0.0
+var _sampling_frames := false
 
 
 func _physics_process(_delta: float) -> void:
@@ -213,6 +217,11 @@ func _physics_process(_delta: float) -> void:
 func _process(delta: float) -> void:
 	if _vehicle == null:
 		return
+	# Headless runs still tick _process, so this measures the real cost of a frame
+	# in the smoke: streaming, physics ticks are separate, but the per-frame work
+	# the player pays for is exactly this.
+	if _sampling_frames:
+		_frame_times.append(delta * 1000.0)
 	_update_audio()
 	_update_touch_telemetry()
 	if _world != null:
@@ -423,6 +432,22 @@ func _autopilot_steer() -> float:
 	return clampf(heading_error * 2.4 + correction, -1.0, 1.0)
 
 
+## 50th, 95th and 99th percentile of the frame times seen while the car moved.
+func _frame_report() -> Dictionary:
+	if _frame_times.is_empty():
+		return {"samples": 0}
+	var sorted_times := _frame_times.duplicate()
+	sorted_times.sort()
+	var n := sorted_times.size()
+	return {
+		"samples": n,
+		"median_ms": sorted_times[n / 2],
+		"p95_ms": sorted_times[mini(int(float(n) * 0.95), n - 1)],
+		"p99_ms": sorted_times[mini(int(float(n) * 0.99), n - 1)],
+		"worst_ms": sorted_times[n - 1],
+	}
+
+
 func _compact_state(state: Dictionary) -> Dictionary:
 	var out := state.duplicate()
 	out.erase("wheels")
@@ -544,6 +569,9 @@ func _run_smoke() -> void:
 		if not biomes.has(required):
 			_smoke_failures.append("biome '%s' never appears in the world" % required)
 
+	# From here the car moves, so every streaming cost is one the player pays.
+	_world.begin_drive_measurement()
+	_sampling_frames = true
 	_smoke_stage = "check-physics"
 	print("[wrs2-smoke] stage ", _smoke_stage)
 	# 3. Physics: drive straight for 3 simulated seconds and confirm the car
@@ -820,6 +848,15 @@ func _run_smoke() -> void:
 	if _touch != null and _touch.touches_seen == 0 and not _smoke_mode:
 		_smoke_failures.append("touch controller never received an event")
 
+	# The plan's frame criterion: 99th percentile at or below 33 ms, which is
+	# 30 fps. Headless numbers are optimistic because there is no GPU work, but
+	# they still catch a CPU-side stall such as a 40 ms section build.
+	var frames := _frame_report()
+	if int(frames["samples"]) > 100 and float(frames["p99_ms"]) > 33.0:
+		_smoke_failures.append(
+			"frame time p99 is %.1f ms, over the 33 ms budget for 30 fps"
+			% float(frames["p99_ms"]))
+
 	var report := {
 		"streaming": _world.get_streaming_stats(),
 		"biomes": biomes.keys(),
@@ -828,6 +865,7 @@ func _run_smoke() -> void:
 		"travelled_m": travelled,
 		"worst_road_offset_m": worst_offset,
 		"route": _route_report,
+		"frame": _frame_report(),
 		"peak_speed_kmh": peak_speed * 3.6,
 		"top_gear": top_gear,
 
