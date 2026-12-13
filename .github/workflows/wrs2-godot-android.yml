@@ -330,10 +330,13 @@ jobs:
                   packed = []
                   for line in selected:
                       if any(m in line for m in (
-                              "[wrs2]", "[wrs2-smoke]", "SCRIPT ERROR")):
+                              "[wrs2]", "[wrs2-smoke]", "[wrs2-diag]", "SCRIPT ERROR")):
                           packed.append(line.rstrip())
                   if packed:
-                      print(f"::error title=WRS-2 log::{annotation_escape(chr(10).join(packed[-60:])[:60000])}")
+                      # Diagnostics used to be left out of this join, so the one
+                      # annotation I actually read never contained them and a
+                      # whole build's worth of measurements was thrown away.
+                      print(f"::error title=WRS-2 log::{annotation_escape(chr(10).join(packed[-120:])[:60000])}")
                   for line in selected:
                       if "[wrs2-smoke] FAIL" in line or "SCRIPT ERROR" in line or "[wrs2] world build" in line:
                           print(f"::error title=WRS-2 {log_path.name}::{annotation_escape(line[:900])}")
