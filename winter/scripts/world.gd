@@ -286,6 +286,8 @@ func _ensure_section(index: int) -> void:
 			"road": _span_ms(marks[1], marks[2]),
 			"terrain": _span_ms(marks[2], marks[3]),
 			"props": _span_ms(marks[3], marks[4]),
+			"posts_ms": _prop_split_last[0],
+			"trees_ms": _prop_split_last[1],
 			"attach": _span_ms(marks[4], marks[5]),
 		})
 	if _last_build_cost > SECTION_BUDGET_MS:
@@ -490,10 +492,11 @@ func _slowest_drive() -> Array[String]:
 	var result: Array[String] = []
 	for i in mini(2, ranked.size()):
 		var sample: Dictionary = ranked[i]
-		result.append("sec=%d biome=%d total=%.1f road=%.1f terrain=%.1f props=%.1f attach=%.1f"
+		result.append("sec=%d biome=%d total=%.1f road=%.1f terrain=%.1f props=%.1f (posts=%.1f trees=%.1f) attach=%.1f"
 			% [int(sample["index"]), int(sample["biome"]), float(sample["total"]),
 				float(sample["road"]), float(sample["terrain"]),
-				float(sample["props"]), float(sample["attach"])])
+				float(sample["props"]), float(sample["posts_ms"]),
+				float(sample["trees_ms"]), float(sample["attach"])])
 	return result
 
 
@@ -1126,9 +1129,20 @@ func _build_terrain(root: Node3D, index: int) -> void:
 # --------------------------------------------------------------------------
 # Props: reflector posts and trees
 # --------------------------------------------------------------------------
+## Posts and trees, timed apart. "props" was a single number of 3.9 ms with a
+## p95 of 26, which is two different problems wearing one name: posts are 17
+## pairs of one mesh, trees are nine hundred instances with their own buffer.
+## _prop_split carries [posts, trees] for the slowest driven section.
+var _prop_split_last: Array[float] = [0.0, 0.0]
+
+
 func _build_props(root: Node3D, index: int) -> void:
+	var t0 := Time.get_ticks_usec()
 	_add_reflector_posts(root, index)
+	var t1 := Time.get_ticks_usec()
 	_add_trees(root, index)
+	var t2 := Time.get_ticks_usec()
+	_prop_split_last = [_span_ms(t0, t1), _span_ms(t1, t2)]
 
 
 func _add_reflector_posts(root: Node3D, index: int) -> void:
