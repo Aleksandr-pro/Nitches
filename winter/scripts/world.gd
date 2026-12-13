@@ -152,7 +152,7 @@ func _ensure_section(index: int) -> void:
 	root.name = "Section%d" % index
 	# Physics first: collision goes in before anything visible, so the car can
 	# never be standing on a road it cannot see the ground of.
-	var marks := [Time.get_ticks_msec()]
+	var marks: Array[int] = [Time.get_ticks_msec()]
 	_build_road_collision(root, index)
 	marks.append(Time.get_ticks_msec())
 	_build_road(root, index)
@@ -167,10 +167,10 @@ func _ensure_section(index: int) -> void:
 	# Per-phase timings. The budget is 4 ms and the median is what has to come down,
 	# so the phases have to be attributable for the sections that are actually
 	# slow, not only for the first few by index.
-	var total := marks[4] - marks[0]
+	var total: int = int(marks[4]) - int(marks[0])
 	var split := "roadcol=%d road=%d terrain=%d props=%d" % [
-		marks[1] - marks[0], marks[2] - marks[1], marks[3] - marks[2],
-		marks[4] - marks[3]]
+		int(marks[1]) - int(marks[0]), int(marks[2]) - int(marks[1]),
+		int(marks[3]) - int(marks[2]), int(marks[4]) - int(marks[3])]
 	if total >= 6:
 		print("[wrs2] slow section %d: %s total=%d ms biome=%d trees=%d"
 			% [index, split, total, network.biome_for_section(index),
