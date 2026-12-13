@@ -291,7 +291,15 @@ func point_position_fraction(index: int, within: float) -> Vector3:
 func nearest(world_position: Vector3, hint_section: int = 0) -> Dictionary:
 	var best_distance := INF
 	var best: Dictionary = {}
-	for offset in range(-2, 3):
+	# Search order matters at a section seam. The last point of section k and the
+	# first point of section k+1 are the SAME position, so a point sitting on a
+	# seam is at distance zero from two sections. Searching -2..+2 made the older
+	# section win every tie, which put the car's own spawn point on section -1 -
+	# a lake, mu 0.24 - instead of the forest it stands in, and the tyres spent
+	# the launch on ice that was not there. Order the search by distance from the
+	# hint and break exact ties towards the section that STARTS at the point.
+	var offsets: Array[int] = [0, 1, -1, 2, -2]
+	for offset in offsets:
 		var index := hint_section + offset
 		var points := section_points(index)
 		var count := points.size()
@@ -301,7 +309,23 @@ func nearest(world_position: Vector3, hint_section: int = 0) -> Dictionary:
 			var dx := world_position.x - position.x
 			var dz := world_position.z - position.z
 			var distance := sqrt(dx * dx + dz * dz)
-			if distance < best_distance:
+			var better := distance < best_distance - 0.0001
+			if not better and absf(distance - best_distance) <= 0.0001 and not best.is_empty():
+				# Equal distance: prefer the section that begins here (step 0) over
+				# the one that ends here (last step), and prefer the nearer hint.
+				var best_step := int(best["step"])
+				var best_section := int(best["section"])
+				var best_count := section_points(best_section).size()
+				var candidate_owns := step == 0
+				var best_owns := best_step == 0
+				if candidate_owns and not best_owns:
+					better = true
+				elif candidate_owns == best_owns and absi(offset) < absi(best_section - hint_section):
+					better = true
+				elif candidate_owns == best_owns and index > best_section \
+						and best_step == best_count - 1 and step == 0:
+					better = true
+			if better:
 				best_distance = distance
 				best = {
 					"pos": position,

@@ -530,6 +530,7 @@ func _apply_tyre_forces(delta: float, forward: Vector3, up: Vector3,
 		var total := wheel_forward * fx + wheel_right * fy
 		apply_force(total, contact_offset)
 		if _diagnostic_drive > 0 and index == 0:
+			_diagnostic_drive -= 1
 			print("[wrs2-diag] drive force: normal=%.0f N mu=%.2f slip=%.2f fx=%.0f N wheel_omega=%.1f v_long=%.2f surf=%s"
 				% [wheel.normal_force, mu, slip, fx, wheel.angular_velocity, v_long, wheel.surface])
 
