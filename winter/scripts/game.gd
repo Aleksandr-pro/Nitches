@@ -34,6 +34,8 @@ var _smoke_failures: Array[String] = []
 ## verdict: every stage named here was reached, and the verdict is only printed
 ## after the last one.
 var _smoke_stages: Array[String] = []
+## When the smoke test started, in ms. Stage lines report the elapsed time.
+var _smoke_started_msec := 0
 var _smoke_stage := "boot"
 var _car_model: WRS2CarModel
 
@@ -83,6 +85,7 @@ func _ready() -> void:
 	add_child(_touch)
 	_camera.set_target(_vehicle)
 	if _smoke_mode:
+		_smoke_started_msec = Time.get_ticks_msec()
 		_enter_stage("smoke")
 		# Watchdog: whatever happens, the run terminates and says where it got
 		# stuck.  A CI harness that waits forever is worse than a failure.
@@ -195,6 +198,13 @@ func _make_loop(stream: AudioStream, volume_db: float) -> AudioStreamPlayer:
 var _spawn_trace := 0
 ## Filled by the 20 km route probe; published in the smoke report.
 var _route_report: Dictionary = {}
+## Result of the 20 km memory stage, reported in the verdict.
+##
+## The stage prints its numbers to the log, and for two runs in a row that line
+## was not in the CI annotation: the log annotation is cut at 4 KB and the
+## memory stage sits past the cut. The report is the one line that always
+## arrives, so the numbers that prove 0.9.4 belong in it, not next to it.
+var _memory_report: Dictionary = {}
 ## Frame times collected during the driving part of the smoke, in ms.
 var _frame_times: Array[float] = []
 var _frame_clock := 0.0
@@ -512,6 +522,18 @@ func _smoke_memory() -> void:
 		_smoke_failures.append(
 			"%d forest jobs were still queued after 20 km" % _world.forest_pending())
 	var sections_evicted := _world.sections_evicted - sections_before
+	_memory_report = {
+		"walked_km": travelled / 1000.0,
+		"steps": steps,
+		"sections_evicted": sections_evicted,
+		"nodes_before": int(before["nodes"]),
+		"nodes_after": int(after["nodes"]),
+		"orphans_before": int(before["orphans"]),
+		"orphans_after": int(after["orphans"]),
+		"static_mb_before": snappedf(float(before["static_mb"]), 0.1),
+		"static_mb_after": snappedf(float(after["static_mb"]), 0.1),
+		"forest_pending": _world.forest_pending(),
+	}
 	print("[wrs2-smoke] memory: walked %.1f km in %d steps, %d sections evicted, nodes %d -> %d, orphans %d -> %d, static %.1f -> %.1f MB"
 		% [travelled / 1000.0, steps, sections_evicted,
 			int(before["nodes"]), int(after["nodes"]),
@@ -756,7 +778,11 @@ func _compact_state(state: Dictionary) -> Dictionary:
 func _enter_stage(name: String) -> void:
 	_smoke_stage = name
 	_smoke_stages.append(name)
-	print("[wrs2-smoke] stage ", name)
+	# With the elapsed time, because the watchdog is 285 s and the step timeout is
+	# 300: when a run is cut short, the question is always which stage spent the
+	# time, and a bare stage name answers the other question.
+	var elapsed := float(Time.get_ticks_msec() - _smoke_started_msec) / 1000.0
+	print("[wrs2-smoke] stage %s t=%.1fs" % [name, elapsed])
 
 
 func _run_smoke() -> void:
@@ -1198,6 +1224,7 @@ func _run_smoke() -> void:
 		"travelled_m": travelled,
 		"worst_road_offset_m": worst_offset,
 		"route": _route_report,
+		"memory": _memory_report,
 		"frame": _frame_report(),
 		"peak_speed_kmh": peak_speed * 3.6,
 		"top_gear": top_gear,

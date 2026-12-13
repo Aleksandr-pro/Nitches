@@ -333,10 +333,17 @@ jobs:
                   if verdict:
                       head = "PASS" if "[wrs2-smoke] PASS" in verdict[-1] else "FAIL"
                       print(f"::error title=WRS-2 verdict {head}::{annotation_escape(verdict[-1][:8000])}")
+                  # The log annotation below is cut at 4 KB by the annotation
+                  # store, and the memory stage sits past that cut - twice in a
+                  # row its one line was the whole result of the run and it was
+                  # simply missing. The key-numbers annotation is short, so the
+                  # stages and the memory line go here as well.
                   key = [l for l in lines if "[wrs2-smoke] route:" in l
-                         or "section 0 took" in l or "watchdog" in l]
+                         or "section 0 took" in l or "watchdog" in l
+                         or "[wrs2-smoke] memory:" in l
+                         or "[wrs2-smoke] stage check-" in l]
                   if key:
-                      print(f"::error title=WRS-2 key numbers::{annotation_escape(chr(10).join(key[-6:])[:8000])}")
+                      print(f"::error title=WRS-2 key numbers::{annotation_escape(chr(10).join(key[-12:])[:8000])}")
                   # GitHub only shows 10 annotations per check run. The curated
                   # lines go into a single annotation so nothing important is
                   # silently dropped; the full log stays in the artifact.
