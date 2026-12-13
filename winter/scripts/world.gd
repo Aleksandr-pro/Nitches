@@ -215,6 +215,13 @@ func get_loaded_section_count() -> int:
 ## missing positions so a hole can be located rather than merely detected.
 func probe_route(distance_m: float, spacing_m: float = 25.0) -> Dictionary:
 	var space := get_world_3d().direct_space_state
+	# Never let the probe hit the car: it stands on the road at the start of the
+	# route, and a ray landing on its roof used to be reported as a 1.06 m step
+	# in the road surface.
+	var exclude: Array[RID] = []
+	var probe_vehicle := get_tree().get_first_node_in_group("vehicle")
+	if probe_vehicle is CollisionObject3D:
+		exclude.append((probe_vehicle as CollisionObject3D).get_rid())
 	var samples := 0
 	var misses := 0
 	var missing: Array[String] = []
@@ -234,7 +241,8 @@ func probe_route(distance_m: float, spacing_m: float = 25.0) -> Dictionary:
 		var centre := network.point_position_fraction(section, within + 0.37)
 		samples += 1
 		var from := centre + Vector3.UP * 40.0
-		var query := PhysicsRayQueryParameters3D.create(from, from - Vector3.UP * 80.0, 1)
+		var query := PhysicsRayQueryParameters3D.create(
+			from, from - Vector3.UP * 80.0, 1, exclude)
 		var hit := space.intersect_ray(query)
 		if hit.is_empty():
 			misses += 1

@@ -174,6 +174,9 @@ var _measured_track := TRACK
 
 
 func _ready() -> void:
+	# Grouped so probes and diagnostics can exclude the car by RID instead of
+	# guessing which ray hit is the player.
+	add_to_group("vehicle")
 	if _diagnostic_wheels > 0:
 		var body_shape := get_node_or_null("BodyShape") as CollisionShape3D
 		if body_shape == null:
