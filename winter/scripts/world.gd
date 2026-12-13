@@ -1039,25 +1039,37 @@ func _add_trees(root: Node3D, index: int) -> void:
 		var offset := side * (half_width + SHOULDER_WIDTH + 2.0 + pow(rng.randf(), 1.6) * 150.0)
 		var ground := terrain_height_at(centre, heading, half_width, offset)
 		var spot := centre + normal * offset
-		var scale_factor := rng.randf_range(0.55, 1.45)
-		var yaw := rng.randf() * TAU
+		# Three random numbers per tree, not nine. Each randf() is a call into the
+		# engine, and 900 trees' worth of them showed up in the build time; the
+		# fractional parts of one number are just as uniform for scattering.
+		var roll := rng.randf()
+		var scale_factor := 0.55 + 0.90 * fposmod(roll * 7.13, 1.0)
+		var yaw := fposmod(roll * 31.7, 1.0) * TAU
 		# Trees stand on the snow: the canopy mesh is built with its base at the
 		# origin, so the height offset is only the model's own trunk lift.
 		var height := ground + 5.8 * scale_factor
+		var y_scale := scale_factor * (0.9 + 0.3 * fposmod(roll * 17.3, 1.0))
 		var cr := cos(yaw) * scale_factor
 		var sr := sin(yaw) * scale_factor
-		var sy := scale_factor * rng.randf_range(0.9, 1.2)
-		# One Transform3D per tree, appended in one call. Twelve indexed writes per
-		# instance was the other half of the cost.
-		var xform := Transform3D(Basis(Vector3(cr, 0.0, -sr), Vector3(0.0, sy, 0.0),
-			Vector3(sr, 0.0, cr)), Vector3(spot.x, height, spot.z))
-		plain.append_array([
-			xform.basis.x.x, xform.basis.x.y, xform.basis.x.z, xform.origin.x,
-			xform.basis.y.x, xform.basis.y.y, xform.basis.y.z, xform.origin.y,
-			xform.basis.z.x, xform.basis.z.y, xform.basis.z.z, xform.origin.z,
-		])
+		# Twelve appends, not a twelve-element temporary array: append_array()
+		# allocates a new Array for every tree, and 900 of those was the cost this
+		# was meant to remove.
+		plain.append(cr)
+		plain.append(0.0)
+		plain.append(-sr)
+		plain.append(spot.x)
+		plain.append(0.0)
+		plain.append(y_scale)
+		plain.append(0.0)
+		plain.append(height)
+		plain.append(sr)
+		plain.append(0.0)
+		plain.append(cr)
+		plain.append(spot.z)
 		colours[written] = Color(
-			rng.randf_range(0.82, 1.0), rng.randf_range(0.82, 1.0), rng.randf_range(0.82, 1.0))
+			0.82 + 0.18 * fposmod(roll * 3.31, 1.0),
+			0.82 + 0.18 * fposmod(roll * 5.77, 1.0),
+			0.82 + 0.18 * fposmod(roll * 11.3, 1.0))
 		written += 1
 	if written == 0:
 		return
