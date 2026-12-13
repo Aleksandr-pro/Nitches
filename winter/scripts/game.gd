@@ -480,7 +480,9 @@ func _smoke_ruts() -> void:
 	# line: the middle of the road is between the two lanes and has no ridge.
 	var ridge := half_width * 0.25
 	var best := 0.0
-	for side in [-1.0, 1.0]:
+	# Typed loop variable: an element of an array literal is a Variant, and the
+	# parse gate rejects arithmetic on it before the six-minute build.
+	for side: float in [-1.0, 1.0]:
 		var here := _world.network.rut_depth(biome, arc, side * spacing * 0.5, half_width)
 		var up := _world.network.rut_depth(biome, arc, side * ridge, half_width)
 		best = maxf(best, up - here)

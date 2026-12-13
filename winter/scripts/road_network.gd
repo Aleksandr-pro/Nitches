@@ -192,9 +192,12 @@ func rut_depth(biome: int, s: float, offset: float, half_width: float) -> float:
 func _distance_to_rut(offset: float, half_width: float, drift: float) -> float:
 	var across := INF
 	var lane := half_width * 0.5
-	for lane_side in [-1.0, 1.0]:
+	# Typed loop variables: an element of an untyped array literal is a Variant
+	# in Godot 4.8, and "var groove := Variant" is a parse error - which the
+	# parse gate caught before the six-minute build, which is the point of it.
+	for lane_side: float in [-1.0, 1.0]:
 		var lane_centre: float = lane_side * lane
-		for wheel_side in [-1.0, 1.0]:
+		for wheel_side: float in [-1.0, 1.0]:
 			var groove := lane_centre + wheel_side * RUT_WHEEL_HALF + drift
 			across = minf(across, absf(offset - groove))
 	return across
@@ -224,8 +227,8 @@ func rut_sample(biome: int, s: float, offset: float, half_width: float) -> Dicti
 	# direction to be pulled in, not just a distance.
 	var nearest := 0.0
 	var lane := half_width * 0.5
-	for lane_side in [-1.0, 1.0]:
-		for wheel_side in [-1.0, 1.0]:
+	for lane_side: float in [-1.0, 1.0]:
+		for wheel_side: float in [-1.0, 1.0]:
 			var groove: float = lane_side * lane + wheel_side * RUT_WHEEL_HALF + drift
 			if absf(offset - groove) <= across + 0.0001:
 				nearest = offset - groove
