@@ -522,6 +522,9 @@ func _smoke_ruts() -> void:
 	# shape. A nudge is enough to avoid the shared edge and small enough to be
 	# below the tolerance being asserted.
 	const NUDGE := 0.05
+	# 0.5 of the half width is the lane ridge, 0.675 the groove floor: both are
+	# stations the collider actually has, because they are stations the ribbon
+	# has, because the collider is made from the ribbon's vertices.
 	for pair in [[0.5, lane], [0.675, groove_off]]:
 		var station_offset: float = half_width * float(pair[0])
 		var ray_y := _ray_height(space, info, half_width, NUDGE, station_offset)

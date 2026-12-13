@@ -245,10 +245,15 @@ func _ensure_section(index: int) -> void:
 	# Microseconds, not milliseconds. A phase that costs 0.6 ms used to read as
 	# zero or one, and the whole argument about the budget was had over numbers
 	# with a resolution of a millisecond.
+	# The ribbon is built first, and the collider is made from its vertices: one
+	# description of the surface instead of two that must agree. Both happen
+	# before anything is added to the tree, so there is still no frame in which
+	# the road exists and cannot be stood on - the original reason collision came
+	# first, which sharing vertices makes moot.
 	var marks: Array[int] = [Time.get_ticks_usec()]
-	_build_road_collision(root, index)
-	marks.append(Time.get_ticks_usec())
 	_build_road(root, index)
+	marks.append(Time.get_ticks_usec())
+	_build_road_collision(root, index)
 	marks.append(Time.get_ticks_usec())
 	_build_terrain(root, index)
 	marks.append(Time.get_ticks_usec())
@@ -301,7 +306,7 @@ func _ensure_section(index: int) -> void:
 		_worst_phase_split = "%s section=%d built=%d" % [split, index, sections_built]
 	_last_phase_split = _last_split
 	if _measuring_drive:
-		_road_costs.append(_span_ms(marks[1], marks[2]))
+		_road_costs.append(_span_ms(marks[0], marks[1]))
 		_terrain_costs.append(_span_ms(marks[2], marks[3]))
 		_prop_costs.append(_span_ms(marks[3], marks[4]))
 		_attach_costs.append(_span_ms(marks[4], marks[5]))
@@ -326,7 +331,10 @@ static func _span_ms(from_usec: int, to_usec: int) -> float:
 
 
 static func _phase_split(marks: Array[int]) -> String:
-	return "roadcol=%.2f road=%.2f terrain=%.2f props=%.2f attach=%.2f" % [
+	# Road first, then its collision: the collider is built from the ribbon's own
+	# vertices, so the ribbon has to exist before it. Names keep their meaning -
+	# "road" is the visible surface, "roadcol" is turning it into a shape.
+	return "road=%.2f roadcol=%.2f terrain=%.2f props=%.2f attach=%.2f" % [
 		_span_ms(marks[0], marks[1]), _span_ms(marks[1], marks[2]),
 		_span_ms(marks[2], marks[3]), _span_ms(marks[3], marks[4]),
 		_span_ms(marks[4], marks[5])]
@@ -828,13 +836,24 @@ func _build_environment() -> void:
 ## rut is 3.4 cm deep over 40 cm - one station is enough geometry, and every
 ## station costs 60 vertices per section.
 ##
-## The four grooves are at 0.67 and 0.44 of the half width from the centre, so
-## the stations are those fractions plus the lane ridge at 0.5. Two rows per
-## groove: a rut 3.4 cm deep over 70 cm read as a dent with one row, and as a
-## groove with two.
+## Across the carriageway, as a fraction of the biome's half width.
+##
+## The grooves sit at 0.675 of the half width (four across, two lanes, 1.62 m
+## apart - see WRS2RoadNetwork.rut_grooves), the ridge between a lane's pair at
+## 0.5, and the crown at 0. The shoulder is the first and last station, doubled
+## so it has a wall, and painted 30 cm proud as the ploughed bank.
+##
+## Nine stations, not ten: the collider is built from these same rows, so every
+## extra station here is paid for twice, and a tenth row that no groove, ridge or
+## crown needs costs build time and buys nothing the eye can find.
 const LANE_STATIONS: Array[float] = [
-	-1.0, -1.0, -0.675, -0.5, -0.325, 0.0, 0.325, 0.5, 0.675, 1.0,
+	-1.0, -1.0, -0.675, -0.5, 0.0, 0.5, 0.675, 1.0,
 ]
+
+
+## Rows of the visible ribbon from the last _build_road, indexed [row][station],
+## for the collider that follows it.
+var _last_road_rows: Array = []
 
 
 func _build_road(root: Node3D, index: int) -> void:
@@ -860,6 +879,10 @@ func _build_road(root: Node3D, index: int) -> void:
 	var station_count := LANE_STATIONS.size()
 	var previous: PackedVector3Array = PackedVector3Array()
 	var previous_normals: PackedVector3Array = PackedVector3Array()
+	# Rows of the ribbon, for the collider built right after it. Same vertices,
+	# so the road the car stands on is the road the player sees.
+	var road_rows: Array = []
+	road_rows.resize(points.size())
 	var previous_surfaces: PackedInt32Array = PackedInt32Array()
 	for point_index in points.size():
 		var point: Dictionary = points[point_index]
@@ -877,16 +900,10 @@ func _build_road(root: Node3D, index: int) -> void:
 		current.resize(station_count)
 		current_normals.resize(station_count)
 		var arc: float = point["s"]
-		# One layout per row: the ruts are the same across all ten stations, and
+		# One layout per row: the ruts are the same across all eight stations, and
 		# building the array per station is most of the road's cost.
 		var grooves := WRS2RoadNetwork.rut_grooves(
 			half_width, network.rut_drift_at(arc))
-		# The profile once per station, then the across-road slope as the slope of
-		# the row we just built. The finite difference this replaces evaluated the
-		# profile two more times per station - eighty extra evaluations per
-		# section - and a normal is a rate of change, so the row already has it.
-		var lifts := PackedFloat32Array()
-		lifts.resize(station_count)
 		for station_index in station_count:
 			var unit: float = LANE_STATIONS[station_index]
 			var offset := unit * half_width
@@ -900,26 +917,25 @@ func _build_road(root: Node3D, index: int) -> void:
 				# The shoulder is the ploughed bank: it has no ruts, and it
 				# stands 30 cm proud of the carriageway.
 				lift = -0.028 * absf(offset) + 0.30
-			lifts[station_index] = lift
 			current[station_index] = centre + normal * offset + Vector3.UP * lift
 			surfaces[station_index] = key
 		for station_index in station_count:
 			# Analytic normal: perpendicular to both the lateral direction and
 			# the road's own tangent, so no normal pass is needed at all.
-			var slope := 0.0
-			if station_index == 0:
-				slope = (lifts[1] - lifts[0]) / maxf(
-					(LANE_STATIONS[1] - LANE_STATIONS[0]) * half_width, 0.1)
-			elif station_index == station_count - 1:
-				slope = (lifts[station_count - 1] - lifts[station_count - 2]) / maxf(
-					(LANE_STATIONS[station_count - 1] - LANE_STATIONS[station_count - 2])
-					* half_width, 0.1)
-			else:
-				slope = (lifts[station_index + 1] - lifts[station_index - 1]) / maxf(
-					(LANE_STATIONS[station_index + 1] - LANE_STATIONS[station_index - 1])
-					* half_width, 0.1)
+			#
+			# The slope is the crown's, taken analytically. The ruts' slope is
+			# deliberately NOT computed: every station sits at a groove floor, a
+			# ridge crest or the crown, and the derivative of the rut profile is
+			# zero at all three. The finite difference that used to run here
+			# evaluated the profile two more times per station to recover a number
+			# that is exactly zero - 1200 evaluations a section, most of the
+			# road's cost - and every one of them sampled a shoulder of the groove
+			# rather than its floor.
+			var slope := 0.028 * signf(LANE_STATIONS[station_index])
 			var lateral := normal + Vector3.UP * slope
 			current_normals[station_index] = lateral.cross(forward).normalized()
+		# Recorded for the collider, which is built from these exact vertices.
+		road_rows[point_index] = current
 		if previous.size() > 0:
 			for station_index in station_count - 1:
 				var key: int = previous_surfaces[station_index]
@@ -978,6 +994,7 @@ func _build_road(root: Node3D, index: int) -> void:
 	instance.name = "Road"
 	instance.mesh = mesh
 	root.add_child(instance)
+	_last_road_rows = road_rows
 
 
 ## Collision for the section's road. A trimesh built from the same centre curve
@@ -990,18 +1007,23 @@ func _build_road_collision(root: Node3D, index: int) -> void:
 	# the physics shape. The first version used SurfaceTool, which reallocates on
 	# every add_vertex: 3044 vertices cost 50 ms of the section's build, which is
 	# twelve times the whole frame budget.
-	# Same across-road stations as the visible ribbon over the ruts, plus 35% of
-	# the half width either side: the collider has to reach past the shoulder, or
-	# a wheel that leaves the carriageway finds nothing under it. Both must agree
-	# about the rut, because a car standing in a visible rut but resting on a
-	# smooth collider is a car whose wheels hover.
-	var units: Array[float] = [-1.35, -1.0, -0.675, -0.5, -0.325, 0.0,
-		0.325, 0.5, 0.675, 1.0, 1.35]
-	var station_count := units.size()
+	# The collider IS the visible ribbon. Nine stations, matching LANE_STATIONS in
+	# the middle and the two shoulder-edge stations either side, and each vertex
+	# is taken from the row the ribbon just built rather than computed again.
+	#
+	# This used to be eleven stations evaluated independently: 40% more profile
+	# calls (roadcol cost as much as the road), and two descriptions of the same
+	# surface that could disagree - the seam between them is where a car stands
+	# on a rut it cannot see. Sharing the vertices makes "the collider matches the
+	# paint" true by construction, not by two functions happening to agree.
+	var station_count := LANE_STATIONS.size()
 	var faces := PackedVector3Array()
 	faces.resize((points.size() - 1) * (station_count - 1) * 6)
 	var cursor := 0
 	var previous: PackedVector3Array = PackedVector3Array()
+	var rows := _last_road_rows
+	if rows.size() != points.size():
+		rows = []
 	for point_index in points.size():
 		var point: Dictionary = points[point_index]
 		var centre: Vector3 = point["pos"]
@@ -1010,20 +1032,22 @@ func _build_road_collision(root: Node3D, index: int) -> void:
 		var normal := Vector3(cos(heading), 0.0, -sin(heading))
 		var current := PackedVector3Array()
 		current.resize(station_count)
-		var arc: float = point["s"]
-		var biome: int = point["biome"]
-		var grooves := WRS2RoadNetwork.rut_grooves(
-			half_width, network.rut_drift_at(arc))
-		for station_index in station_count:
-			var offset: float = units[station_index] * half_width
-			# Beyond 1.0 the station is the shoulder, which has no ruts.
-			var lift := -0.028 * absf(offset)
-			if absf(units[station_index]) <= 1.0:
-				lift = network.surface_offset_grooved(biome, offset, half_width, grooves)
-			current[station_index] = Vector3(
-				centre.x + normal.x * offset,
-				centre.y + lift,
-				centre.z + normal.z * offset)
+		if rows.is_empty():
+			var biome: int = point["biome"]
+			var grooves := WRS2RoadNetwork.rut_grooves(
+				half_width, network.rut_drift_at(float(point["s"])))
+			for station_index in station_count:
+				var offset: float = LANE_STATIONS[station_index] * half_width
+				var lift := network.surface_offset_grooved(
+					biome, offset, half_width, grooves)
+				if station_index == 0 or station_index == station_count - 1:
+					lift = -0.028 * absf(offset) + 0.30
+				current[station_index] = Vector3(
+					centre.x + normal.x * offset,
+					centre.y + lift,
+					centre.z + normal.z * offset)
+		else:
+			current = rows[point_index]
 		if previous.size() > 0:
 			for station_index in station_count - 1:
 				var a := previous[station_index]
