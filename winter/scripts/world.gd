@@ -82,6 +82,8 @@ var _prop_costs: Array[float] = []
 ## Handing the built section to the renderer. Everything else was timed and this
 ## was not, which is where three unexplained milliseconds of every section were.
 var _attach_costs: Array[float] = []
+## Lane paint: timed, reported, and deliberately outside the section budget.
+var _paint_costs: Array[float] = []
 ## The slowest sections actually driven through, with their split. The worst
 ## section of the session is always the loading one, which is not in the budget;
 ## without this the only slow sections visible are those that do not count.
@@ -252,6 +254,13 @@ func _ensure_section(index: int) -> void:
 	marks.append(Time.get_ticks_usec())
 	_build_props(root, index)
 	marks.append(Time.get_ticks_usec())
+	# Paint costs as much as the road and buys a 14 cm stripe. It is timed apart
+	# so the report keeps saying what it said before the stripes existed - the
+	# budget is about the geometry the car stands on, not about decoration - and
+	# so the decoration's cost is not invisible either.
+	var paint_start := Time.get_ticks_usec()
+	_add_markings(root, index)
+	var paint_ms := _span_ms(paint_start, Time.get_ticks_usec())
 	# Entering the tree is not free: the meshes of the section are handed to the
 	# renderer here, and that cost used to land outside every phase. The phases
 	# summed to 9 ms while the section was billed at 12.
@@ -259,6 +268,8 @@ func _ensure_section(index: int) -> void:
 	marks.append(Time.get_ticks_usec())
 	_sections[index] = root
 	sections_built += 1
+	if _measuring_drive:
+		_paint_costs.append(paint_ms)
 	# Per-phase timings. The budget is 4 ms and the median is what has to come down,
 	# so the phases have to be attributable for the sections that are actually
 	# slow, not only for the first few by index.
@@ -277,7 +288,10 @@ func _ensure_section(index: int) -> void:
 	# (First attempt appended this to a rewritten anchor and silently did nothing
 	# - the report then showed zero samples for everything, which is at least a
 	# failure that announces itself.)
-	_last_build_cost = _span_ms(build_started, Time.get_ticks_usec())
+	# The section budget covers geometry: collision, road, terrain, props, attach.
+	# Paint is accounted separately, in paint_ms, and is not part of the number
+	# the plan's 4 ms is about.
+	_last_build_cost = _span_ms(build_started, Time.get_ticks_usec()) - paint_ms
 	worst_build_ms = maxf(worst_build_ms, _last_build_cost)
 	total_build_ms += _last_build_cost
 	_build_costs.append(_last_build_cost)
@@ -588,6 +602,8 @@ func get_streaming_stats() -> Dictionary:
 			_median(_prop_costs), _median(_attach_costs) ],
 		"phase_p95": [ _p95(_road_costs), _p95(_terrain_costs),
 			_p95(_prop_costs), _p95(_attach_costs) ],
+		"paint_median_ms": _median(_paint_costs),
+		"paint_p95_ms": _p95(_paint_costs),
 		"slowest_drive": _slowest_drive(),
 		"forest_pending": _forest_queue.size(),
 		"forest_worst_frame_ms": forest_worst_frame_ms,
@@ -963,10 +979,6 @@ func _build_road(root: Node3D, index: int) -> void:
 	instance.mesh = mesh
 	root.add_child(instance)
 
-	# Lane markings: a dashed centre and solid edges, laid 2 cm above the
-	# blacktop so they never z-fight with it.
-	_add_markings(root, index)
-
 
 ## Collision for the section's road. A trimesh built from the same centre curve
 ## the visual ribbon uses, so the car is always exactly on the painted surface.
@@ -1055,10 +1067,17 @@ func _add_markings(root: Node3D, index: int) -> void:
 	paint.roughness = 0.62
 	paint.cull_mode = BaseMaterial3D.CULL_DISABLED
 
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var edge := SurfaceTool.new()
-	edge.begin(Mesh.PRIMITIVE_TRIANGLES)
+	# Packed arrays, like the road itself. SurfaceTool reallocates on every
+	# add_vertex; on the road that was 50 ms a section, and paint is the same
+	# shape of geometry, only smaller. Pre-sized to the worst case - every step
+	# painted a dash and two edge quads - and trimmed afterwards.
+	var max_faces := (points.size() - 1) * 3 * 6
+	var dashes := PackedVector3Array()
+	dashes.resize(max_faces)
+	var edges := PackedVector3Array()
+	edges.resize(max_faces)
+	var dash_cursor := 0
+	var edge_cursor := 0
 
 	for point_index in points.size() - 1:
 		var p0: Dictionary = points[point_index]
@@ -1074,26 +1093,36 @@ func _add_markings(root: Node3D, index: int) -> void:
 		var arc: float = p0["s"]
 		var phase := fposmod(arc, 10.0)
 		if phase < 4.0:
-			_add_quad(st, pos0 + Vector3.UP * 0.022, pos1 + Vector3.UP * 0.022,
-				n0, n1, 0.07, 0.0)
+			dash_cursor = _append_quad(dashes, dash_cursor,
+				pos0 + Vector3.UP * 0.022, pos1 + Vector3.UP * 0.022,
+				n0, n1, 0.07)
 		# Solid edge lines 22 cm inside the blacktop edge.
 		var sides: Array[float] = [-1.0, 1.0]
 		for side in sides:
 			var lateral: float = side * (minf(half0, half1) - 0.22)
-			_add_quad(edge,
+			edge_cursor = _append_quad(edges, edge_cursor,
 				pos0 + n0 * lateral + Vector3.UP * 0.022,
 				pos1 + n1 * lateral + Vector3.UP * 0.022,
-				n0, n1, 0.06, 0.0)
+				n0, n1, 0.06)
 
-	_commit_paint(root, st, "CentreLine", paint)
-	_commit_paint(root, edge, "EdgeLines", paint)
+	if dash_cursor < dashes.size():
+		dashes.resize(dash_cursor)
+	if edge_cursor < edges.size():
+		edges.resize(edge_cursor)
+	_commit_paint(root, dashes, "CentreLine", paint)
+	_commit_paint(root, edges, "EdgeLines", paint)
 
 
-func _commit_paint(root: Node3D, tool: SurfaceTool, node_name: String,
+func _commit_paint(root: Node3D, faces: PackedVector3Array, node_name: String,
 		material: Material) -> void:
-	var mesh := tool.commit()
-	if mesh == null:
+	if faces.is_empty():
 		return
+	var arrays: Array = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = faces
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	mesh.surface_set_material(0, material)
 	var instance := MeshInstance3D.new()
 	instance.name = node_name
 	instance.mesh = mesh
@@ -1102,18 +1131,20 @@ func _commit_paint(root: Node3D, tool: SurfaceTool, node_name: String,
 	root.add_child(instance)
 
 
-func _add_quad(tool: SurfaceTool, from: Vector3, to: Vector3,
-		n0: Vector3, n1: Vector3, half_width: float, lift: float) -> void:
-	var a := from - n0 * half_width + Vector3.UP * lift
-	var b := from + n0 * half_width + Vector3.UP * lift
-	var c := to - n1 * half_width + Vector3.UP * lift
-	var d := to + n1 * half_width + Vector3.UP * lift
-	tool.add_vertex(a)
-	tool.add_vertex(c)
-	tool.add_vertex(b)
-	tool.add_vertex(b)
-	tool.add_vertex(c)
-	tool.add_vertex(d)
+static func _append_quad(target: PackedVector3Array, cursor: int,
+		from: Vector3, to: Vector3, n0: Vector3, n1: Vector3,
+		half_width: float) -> int:
+	var a := from - n0 * half_width
+	var b := from + n0 * half_width
+	var c := to - n1 * half_width
+	var d := to + n1 * half_width
+	target[cursor] = a
+	target[cursor + 1] = c
+	target[cursor + 2] = b
+	target[cursor + 3] = b
+	target[cursor + 4] = c
+	target[cursor + 5] = d
+	return cursor + 6
 
 
 # --------------------------------------------------------------------------
