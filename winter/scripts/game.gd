@@ -28,6 +28,12 @@ var _wind_player: AudioStreamPlayer
 
 var _smoke_mode := false
 var _smoke_failures: Array[String] = []
+## Stages actually entered, in order. The CI log arrives here as a truncated
+## annotation, so "did the run get to the end" was answered by grepping a log
+## that had already lost the answer. The list is short, and it goes in the
+## verdict: every stage named here was reached, and the verdict is only printed
+## after the last one.
+var _smoke_stages: Array[String] = []
 var _smoke_stage := "boot"
 var _car_model: WRS2CarModel
 
@@ -37,13 +43,11 @@ var _last_surface := ""
 func _ready() -> void:
 	_smoke_mode = "--native-smoke" in OS.get_cmdline_user_args() or "--wrs2-smoke" in OS.get_cmdline_user_args()
 
-	_smoke_stage = "world-create"
-	print("[wrs2-smoke] stage ", _smoke_stage)
+	_enter_stage("world-create")
 	_world = WORLD_SCRIPT.new()
 	_world.name = "World"
 	add_child(_world)
-	_smoke_stage = "world-build"
-	print("[wrs2-smoke] stage ", _smoke_stage)
+	_enter_stage("world-build")
 	_world.build()
 
 	_vehicle = VEHICLE_SCRIPT.new()
@@ -65,8 +69,7 @@ func _ready() -> void:
 				_world.height_at(_vehicle.global_position),
 				int(_vehicle.mass), _vehicle.collision_layer, _vehicle.collision_mask])
 
-	_smoke_stage = "camera-audio"
-	print("[wrs2-smoke] stage ", _smoke_stage)
+	_enter_stage("camera-audio")
 	_build_camera()
 	_build_audio()
 
@@ -80,15 +83,15 @@ func _ready() -> void:
 	add_child(_touch)
 	_camera.set_target(_vehicle)
 	if _smoke_mode:
-		_smoke_stage = "smoke"
+		_enter_stage("smoke")
 		# Watchdog: whatever happens, the run terminates and says where it got
 		# stuck.  A CI harness that waits forever is worse than a failure.
-		# 260 s, raised from 150 when the smoke test grew the 20 km memory stage:
-		# 2100 physics ticks plus three section builds per kilometre is more than
-		# a headless runner does in two and a half minutes, and a watchdog that
-		# fires on a healthy run is worse than none. The CI step's own timeout is
-		# 300 s and still caps the whole thing.
-		var watchdog := get_tree().create_timer(260.0, true, false, true)
+		# 285 s. The smoke test now walks 20 km of road, which is 200 streaming
+		# steps of two frames each, plus everything that was there before; the
+		# CI step's own timeout is 300 s and is the hard cap. The two are close on
+		# purpose: the watchdog says WHERE a run stuck, the step timeout only says
+		# that it did, and a run that hits the step timeout tells nobody anything.
+		var watchdog := get_tree().create_timer(285.0, true, false, true)
 		watchdog.timeout.connect(_on_smoke_watchdog)
 		_run_smoke()
 	else:
@@ -750,14 +753,19 @@ func _compact_state(state: Dictionary) -> Dictionary:
 	return out
 
 
+func _enter_stage(name: String) -> void:
+	_smoke_stage = name
+	_smoke_stages.append(name)
+	print("[wrs2-smoke] stage ", name)
+
+
 func _run_smoke() -> void:
 	# The world built its first sections and queued their forests; let the queue
 	# drain before measuring anything, or every later stage runs behind a backlog
 	# that belongs to the spawn point.
 	await _settle_scenery()
 
-	_smoke_stage = "check-world"
-	print("[wrs2-smoke] stage ", _smoke_stage)
+	_enter_stage("check-world")
 	# 1. The world is now a ring of streamed sections, so "does it exist" means
 	#    "are the sections around the car loaded, and does the road network keep
 	#    answering far beyond them".
@@ -804,8 +812,7 @@ func _run_smoke() -> void:
 			_smoke_failures.append("road network produced a non-finite point at section %d" % offset)
 		far_distances.append(far_position.length())
 
-	_smoke_stage = "check-car"
-	print("[wrs2-smoke] stage ", _smoke_stage)
+	_enter_stage("check-car")
 	# The car must be the real GLB, with four rigged wheels, sitting the right
 	# way round: front bumper toward the direction of travel (-Z after flip).
 	if _car_model == null or _car_model.root == null:
@@ -851,8 +858,7 @@ func _run_smoke() -> void:
 			if not touch_state.has(key):
 				_smoke_failures.append("touch controller does not publish '%s'" % key)
 
-	_smoke_stage = "check-surfaces"
-	print("[wrs2-smoke] stage ", _smoke_stage)
+	_enter_stage("check-surfaces")
 	# 2. Every biome must exist in the endless pattern, and the surfaces the
 	#    tyres care about must all be reachable somewhere in the world.
 	var surfaces := {}
@@ -890,8 +896,7 @@ func _run_smoke() -> void:
 	# frames that were going to happen anyway.
 	_world.set_forest_drain(false)
 	_sampling_frames = true
-	_smoke_stage = "check-physics"
-	print("[wrs2-smoke] stage ", _smoke_stage)
+	_enter_stage("check-physics")
 	# 3. Physics: drive straight for 3 simulated seconds and confirm the car
 	#    moves, the gearbox climbs out of first, and no NaN creeps in.
 	# The car is driven the same way the game drives it: physics ticks with the
@@ -958,8 +963,7 @@ func _run_smoke() -> void:
 			"suspension constants disagree: vehicle says %.3f m, road says %.3f m"
 			% [expected_rest, WRS2RoadNetwork.RESTING_HEIGHT])
 
-	_smoke_stage = "check-ground"
-	print("[wrs2-smoke] stage ", _smoke_stage)
+	_enter_stage("check-ground")
 
 	# Decisive experiment: drop a plain box on the road. It shares nothing with
 	# the car - no wheel model, no custom mass, no physics material - so if this
@@ -1004,8 +1008,7 @@ func _run_smoke() -> void:
 		_smoke_failures.append("no road surface is solid: %d of %d downward rays hit nothing"
 			% [int(ground_probe.get("hits", 0)), int(ground_probe.get("probes", 0))])
 
-	_smoke_stage = "check-suspension"
-	print("[wrs2-smoke] stage ", _smoke_stage)
+	_enter_stage("check-suspension")
 
 	# Ground-contact diagnostics. When the wheels report no load there are three
 	# possible causes and they look identical from the verdict line: the car is
@@ -1082,8 +1085,7 @@ func _run_smoke() -> void:
 	# ------------------------------------------------------------------
 	# Stage 0 acceptance: 20 km of endless road with no hole and no seam.
 	# ------------------------------------------------------------------
-	_smoke_stage = "check-route"
-	print("[wrs2-smoke] stage ", _smoke_stage)
+	_enter_stage("check-route")
 	var route := _world.probe_route(20000.0, 25.0)
 	_route_report = route
 	print("[wrs2-smoke] route: samples=%d misses=%d worst_gap=%.2fm at %.0fm on %s missing=%s"
@@ -1101,8 +1103,7 @@ func _run_smoke() -> void:
 	# Put the car back on the road where the probe left the streaming state.
 	_world.update_streaming(_vehicle.global_position)
 
-	_smoke_stage = "check-steering"
-	print("[wrs2-smoke] stage ", _smoke_stage)
+	_enter_stage("check-steering")
 	# 5. Steering must change the car's heading through the tyre model.  The
 	#    previous build could not be steered at all on a phone, so proving that
 	#    lock input produces yaw is worth the two seconds it costs.
@@ -1120,8 +1121,7 @@ func _run_smoke() -> void:
 	# Ruts: geometry, collider and tyres must describe the same groove, and a
 	# car left alone in one must hold its line without being steered.
 	# ------------------------------------------------------------------
-	_smoke_stage = "check-ruts"
-	print("[wrs2-smoke] stage ", _smoke_stage)
+	_enter_stage("check-ruts")
 	await _smoke_ruts()
 
 	# ------------------------------------------------------------------
@@ -1130,20 +1130,17 @@ func _run_smoke() -> void:
 	# turns a drive into a leak of a few MB per kilometre, and the game dies an
 	# hour later in a way that looks nothing like the cause.
 	# ------------------------------------------------------------------
-	_smoke_stage = "check-memory"
-	print("[wrs2-smoke] stage ", _smoke_stage)
+	_enter_stage("check-memory")
 	await _smoke_memory()
 
-	_smoke_stage = "check-drift"
-	print("[wrs2-smoke] stage ", _smoke_stage)
+	_enter_stage("check-drift")
 	# 6. Drift mode must be reachable from the HUD and reach the car.
 	_touch.set_drift_enabled(true)
 	_on_drift_toggled(true)
 	if not _vehicle.is_drift_mode():
 		_smoke_failures.append("drift mode did not reach the vehicle")
 
-	_smoke_stage = "check-camera-audio"
-	print("[wrs2-smoke] stage ", _smoke_stage)
+	_enter_stage("check-camera-audio")
 	# 7. Every camera mode must exist and the cockpit must use a close near
 	#    plane, or the dashboard and mirrors are clipped away at 12 cm.
 	if _camera == null or not _camera.is_inside_tree():
@@ -1217,6 +1214,19 @@ func _run_smoke() -> void:
 	# Reasons first, and one per line: the CI annotation truncates long
 	# messages, and when the verdict line came first the actual cause was the
 	# part that got cut.
+	# A run that passes without having reached the last stage is not a pass: the
+	# watchdog reports a timeout as a failure, but a stage that quietly quits the
+	# tree does not. The stage list makes "it ran to the end" a property of the
+	# report instead of something to be read out of a truncated log.
+	const REQUIRED_STAGES: Array[String] = [
+		"check-world", "check-car", "check-surfaces", "check-physics",
+		"check-ground", "check-suspension", "check-route", "check-steering",
+		"check-ruts", "check-memory", "check-drift", "check-camera-audio",
+	]
+	for stage in REQUIRED_STAGES:
+		if not _smoke_stages.has(stage):
+			_smoke_failures.append("the run never reached stage '%s'" % stage)
+	report["stages"] = _smoke_stages
 	if _smoke_failures.is_empty():
 		print("[wrs2-smoke] PASS ", JSON.stringify(report))
 	else:
