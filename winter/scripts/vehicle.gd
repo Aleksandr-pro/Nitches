@@ -169,6 +169,9 @@ var _diagnostic_frames := 2
 ## four wheels find ground" is not enough detail to tell a short ray from a
 ## misplaced mount.
 var _diagnostic_wheels := 8
+## Prints the first few frames of tyre force on one wheel: needed to tell
+## "the engine is not pushing" from "the tyre is not accepting the push".
+var _diagnostic_drive := 6
 ## Track width measured from the real model; survives the _ready() rebuild.
 var _measured_track := TRACK
 
@@ -518,6 +521,9 @@ func _apply_tyre_forces(delta: float, forward: Vector3, up: Vector3,
 
 		var total := wheel_forward * fx + wheel_right * fy
 		apply_force(total, contact_offset)
+		if _diagnostic_drive > 0 and index == 0:
+			print("[wrs2-diag] drive force: normal=%.0f N mu=%.2f slip=%.2f fx=%.0f N wheel_omega=%.1f v_long=%.2f surf=%s"
+				% [wheel.normal_force, mu, slip, fx, wheel.angular_velocity, v_long, wheel.surface])
 
 		# --- wheel spin ------------------------------------------------------
 		var drive_torque := 0.0
