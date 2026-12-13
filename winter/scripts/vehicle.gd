@@ -536,7 +536,14 @@ func _apply_tyre_forces(delta: float, forward: Vector3, up: Vector3,
 			# moved (29 km/h after 4 s of full throttle). A real car has this
 			# too; it is not a gameplay crutch, it is what makes the launch
 			# work. Drift mode loosens it so the rear can still break away.
+			# Ice and snow need a looser target: a wheel that is perfectly still
+			# on ice transmits nothing, and cutting torque to zero the instant it
+			# spins leaves the car unable to move at all.
 			var tc_limit := 0.55 if _drift_mode else 0.22
+			if mu < 0.35:
+				tc_limit = 0.42
+			elif mu < 0.60:
+				tc_limit = 0.30
 			if slip > tc_limit:
 				var over := clampf((slip - tc_limit) / 0.85, 0.0, 1.0)
 				drive_torque *= 1.0 - over * 0.94
@@ -565,6 +572,14 @@ func _apply_tyre_forces(delta: float, forward: Vector3, up: Vector3,
 
 
 ## How the engine torque is divided between the wheels this frame.
+## How the engine torque is divided between the wheels this frame.
+##
+## The nominal split is 30% front / 70% rear, but a fixed split is wrong the
+## moment grip differs between the axles: on snow the rear can only take
+## mu * rear_load, and pushing more than that into it just spins the wheels
+## while the front axle - which has spare grip - does nothing. A real AWD
+## controller reads wheel slip and moves torque to the axle that can use it,
+## which is exactly what this does.
 func _drive_split() -> PackedFloat32Array:
 	var split := PackedFloat32Array()
 	split.resize(_wheels.size())
@@ -578,19 +593,186 @@ func _drive_split() -> PackedFloat32Array:
 			if not _wheels[i].front and rear > 0:
 				split[i] = 1.0 / float(rear)
 		return split
+
+	var front_share := AWD_FRONT_SHARE
+	var front_load := 0.0
+	var rear_load := 0.0
+	var front_mu := 0.0
+	var rear_mu := 0.0
 	var front_count := 0
 	var rear_count := 0
 	for wheel in _wheels:
+		if not wheel.grounded:
+			continue
 		if wheel.front:
+			front_load += wheel.normal_force
+			front_mu += friction_for_surface(wheel.surface)
 			front_count += 1
 		else:
+			rear_load += wheel.normal_force
+			rear_mu += friction_for_surface(wheel.surface)
 			rear_count += 1
+	if front_count > 0:
+		front_mu /= float(front_count)
+	if rear_count > 0:
+		rear_mu /= float(rear_count)
+
+	# Spare capacity of each axle, in newtons, at the requested split. If one
+	# axle is over its limit, hand the excess to the other and clamp it there:
+	# asking for more than a tyre can give only wastes the engine.
+	var demand := _wheel_drive_torque() / maxf(WHEEL_RADIUS, 0.01)
+	if demand > 1.0:
+		var rear_capacity := rear_mu * rear_load
+		var front_capacity := front_mu * front_load
+		var rear_ask := demand * (1.0 - front_share)
+		var front_ask := demand * front_share
+		if rear_ask > rear_capacity and front_capacity > front_ask:
+			# Move torque forward, but no more than the front axle can take.
+			var shift := minf(rear_ask - rear_capacity, front_capacity - front_ask)
+			front_ask += shift
+			rear_ask -= shift
+		elif front_ask > front_capacity and rear_capacity > rear_ask:
+			var shift := minf(front_ask - front_capacity, rear_capacity - rear_ask)
+			front_ask += shift
+			rear_ask -= shift
+		front_share = clampf(front_ask / maxf(front_ask + rear_ask, 1.0), 0.0, 1.0)
+
 	for i in _wheels.size():
 		if _wheels[i].front and front_count > 0:
-			split[i] = AWD_FRONT_SHARE / float(front_count)
+			split[i] = front_share / float(front_count)
 		elif rear_count > 0:
-			split[i] = (1.0 - AWD_FRONT_SHARE) / float(rear_count)
+			split[i] = (1.0 - front_share) / float(rear_count)
 	return split
+
+
+## Tyre forces, per wheel, at the contact patch.
+func _apply_tyre_forces(delta: float, forward: Vector3, up: Vector3,
+		velocity: Vector3) -> void:
+	var body_origin := global_position
+	var drive_split := _drive_split()
+
+	for index in _wheels.size():
+		var wheel: Wheel = _wheels[index]
+
+		# Unloaded wheel: still spins (it is in the air), produces no force.
+		if not wheel.grounded or wheel.normal_force <= 1.0:
+			var free_spin := wheel.angular_velocity
+			free_spin -= free_spin * clampf(delta * 1.5, 0.0, 1.0)
+			wheel.angular_velocity = free_spin
+			wheel.longitudinal_force = 0.0
+			wheel.lateral_force = 0.0
+			wheel.skid = 0.0
+			continue
+
+		var contact_offset := wheel.contact_point - body_origin
+		# Velocity of the contact patch: linear plus the rotation about the body.
+		var patch_velocity := velocity + angular_velocity.cross(contact_offset)
+
+		# Wheel heading after steering, flattened onto the contact plane.
+		var wheel_forward := forward.rotated(up, -wheel.steer).normalized()
+		var wheel_right := wheel_forward.cross(up).normalized()
+
+		var v_long := patch_velocity.dot(wheel_forward)
+		var v_lat := patch_velocity.dot(wheel_right)
+
+		# --- slip ratio ------------------------------------------------------
+		# Ground speed is clamped so a standstill does not divide by zero; the
+		# clamp also gives the tyre a soft, believable bite when pulling away.
+		var reference := maxf(absf(v_long), 2.2)
+		var surface_speed := wheel.angular_velocity * WHEEL_RADIUS
+		var slip := (surface_speed - v_long) / reference
+		slip = clampf(slip, -3.0, 3.0)
+		wheel.slip_ratio = slip
+
+		# --- slip angle ------------------------------------------------------
+		var slip_angle := atan2(v_lat, maxf(absf(v_long), 1.2))
+		wheel.slip_angle = slip_angle
+
+		# --- friction budget -------------------------------------------------
+		var mu := friction_for_surface(wheel.surface)
+		var lateral_mu := mu * LATERAL_MU_SCALE
+		if _drift_mode and not wheel.front:
+			lateral_mu *= DRIFT_REAR_LATERAL
+		if _handbrake and not wheel.front:
+			lateral_mu *= 0.35
+		var max_force := mu * wheel.normal_force
+
+		# --- longitudinal force ---------------------------------------------
+		# Simplified Pacejka, F = sin(C atan(B slip)).
+		# The first constants (C 1.9, B 9.0) made the force collapse to 23% of
+		# peak at 300% slip, so a spinning rear wheel produced almost nothing
+		# and the car crawled. Real tyres lose about a third of their grip at
+		# full slip, not three quarters: C 1.65 / B 10 keeps 56% there, which is
+		# what lets a wheelspin still push the car.
+		var long_curve := sin(1.65 * atan(10.0 * slip))
+		var fx := long_curve * max_force
+
+		# --- lateral force ---------------------------------------------------
+		var lat_curve := -sin(1.50 * atan(9.0 * slip_angle))
+		var fy := lat_curve * lateral_mu * wheel.normal_force
+
+		# --- friction circle -------------------------------------------------
+		# The pair cannot exceed what the tyre can transmit in total.
+		var magnitude := sqrt(fx * fx + fy * fy)
+		if magnitude > max_force and magnitude > 0.001:
+			var scale := max_force / magnitude
+			fx *= scale
+			fy *= scale
+			magnitude = max_force
+		wheel.longitudinal_force = fx
+		wheel.lateral_force = fy
+		# How far the tyre is past its peak: 0 gripping, 1 sliding freely.
+		wheel.skid = clampf((magnitude / maxf(max_force, 1.0) - 0.82) / 0.18, 0.0, 1.0)
+
+		var total := wheel_forward * fx + wheel_right * fy
+		apply_force(total, contact_offset)
+		if _diagnostic_drive > 0 and index == 0:
+			print("[wrs2-diag] drive force: normal=%.0f N mu=%.2f slip=%.2f fx=%.0f N wheel_omega=%.1f v_long=%.2f surf=%s"
+				% [wheel.normal_force, mu, slip, fx, wheel.angular_velocity, v_long, wheel.surface])
+
+		# --- wheel spin ------------------------------------------------------
+		var drive_torque := 0.0
+		if drive_split[index] > 0.001:
+			drive_torque = _wheel_drive_torque() * drive_split[index]
+			# Traction control. Without it the rear wheels sat at 300% slip:
+			# the engine makes 6.7 kNm at the wheels in first, which is more
+			# than the tyres can ever transmit, so the car spun up and barely
+			# moved (29 km/h after 4 s of full throttle). A real car has this
+			# too; it is not a gameplay crutch, it is what makes the launch
+			# work. Drift mode loosens it so the rear can still break away.
+			# Ice and snow need a looser target: a wheel that is perfectly still
+			# on ice transmits nothing, and cutting torque to zero the instant it
+			# spins leaves the car unable to move at all.
+			var tc_limit := 0.55 if _drift_mode else 0.22
+			if mu < 0.35:
+				tc_limit = 0.42
+			elif mu < 0.60:
+				tc_limit = 0.30
+			if slip > tc_limit:
+				var over := clampf((slip - tc_limit) / 0.85, 0.0, 1.0)
+				drive_torque *= 1.0 - over * 0.94
+		var brake_torque := _brake * MAX_BRAKE_TORQUE
+		# ABS: a locked wheel produces almost no lateral grip, so the car goes
+		# straight on. Release some brake torque when the wheel stops turning.
+		if slip < -0.55:
+			var lockup := clampf((-slip - 0.55) / 1.2, 0.0, 1.0)
+			brake_torque *= 1.0 - lockup * 0.85
+		if _handbrake and not wheel.front:
+			brake_torque += HANDBRAKE_TORQUE
+		# Tyre reaction: the force the tyre makes resists the wheel's rotation.
+		var tyre_reaction := fx * WHEEL_RADIUS
+		var net_torque := drive_torque - tyre_reaction
+		# Brakes oppose rotation and can only slow the wheel, never reverse it.
+		if absf(wheel.angular_velocity) > 0.5:
+			net_torque -= brake_torque * signf(wheel.angular_velocity)
+		else:
+			# Rolling slowly with the brakes on: hold the wheel still.
+			wheel.angular_velocity = move_toward(wheel.angular_velocity, 0.0, delta * 40.0)
+		wheel.angular_velocity += (net_torque / WHEEL_INERTIA) * delta
+		# A locked wheel stays locked: the brake torque above cannot spin it up.
+		if brake_torque > 200.0 and absf(wheel.angular_velocity) < 0.6:
+			wheel.angular_velocity = move_toward(wheel.angular_velocity, 0.0, delta * 30.0)
+		wheel.spin_angle = wrapf(wheel.spin_angle - wheel.angular_velocity * delta, -TAU, TAU)
 
 
 ## Crank torque after the gearbox, at the wheels.
@@ -601,7 +783,12 @@ func _wheel_drive_torque() -> float:
 	var ratio: float = GEAR_RATIOS[_gear - 1]
 	var reverse := _speed_mps > -0.8 and _brake > 0.55 and _throttle < 0.05
 	var direction := -1.0 if reverse else 1.0
-	var torque := _engine_torque() * _throttle * ratio * FINAL_DRIVE * DRIVETRAIN_EFFICIENCY
+	# DRIVETRAIN_EFFICIENCY is a multiplier on TORQUE, and the tyre's reaction
+	# is subtracted from the same wheel. Any efficiency below 1 therefore shows
+	# up as a wheel that can never hold the demanded slip: the wheel spins, the
+	# tyre gives peak force, and the car crawls. Real driveline loss belongs in
+	# the engine's output, not in a permanent torque mismatch.
+	var torque := _engine_torque() * _throttle * ratio * FINAL_DRIVE
 	return torque * direction
 
 
