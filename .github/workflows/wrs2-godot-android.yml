@@ -324,6 +324,19 @@ jobs:
                   summary.write(f"### {log_path.name}\n\n```text\n")
                   summary.write("\n".join(selected[-200:]))
                   summary.write("\n```\n\n")
+                  # The verdict and the acceptance numbers go out FIRST as short
+                  # annotations of their own. The packed log below is ~40 KB and
+                  # GitHub truncates long annotations, which repeatedly cut the
+                  # PASS line and the 20 km route result out of the one place I
+                  # read them.
+                  verdict = [l for l in lines if "[wrs2-smoke] PASS" in l or "[wrs2-smoke] FAIL" in l]
+                  if verdict:
+                      head = "PASS" if "[wrs2-smoke] PASS" in verdict[-1] else "FAIL"
+                      print(f"::error title=WRS-2 verdict {head}::{annotation_escape(verdict[-1][:8000])}")
+                  key = [l for l in lines if "[wrs2-smoke] route:" in l
+                         or "section 0 took" in l or "watchdog" in l]
+                  if key:
+                      print(f"::error title=WRS-2 key numbers::{annotation_escape(chr(10).join(key[-6:])[:8000])}")
                   # GitHub only shows 10 annotations per check run. The curated
                   # lines go into a single annotation so nothing important is
                   # silently dropped; the full log stays in the artifact.
