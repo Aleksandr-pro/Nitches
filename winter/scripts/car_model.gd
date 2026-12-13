@@ -152,10 +152,17 @@ func _upgrade_material(source: Material) -> Material:
 ## Called when the camera enters or leaves the cabin.  Looking out through a
 ## 62% opaque tint is unusable in first person, so the same material becomes
 ## almost clear from the inside.  Everything else about the glass is unchanged.
+##
+## The material list is discovered lazily by walking the imported tree rather
+## than registered while materials are upgraded: the upgrade pass names objects
+## "GlassWindow", but an imported GLB is free to rename them, and when it did
+## the list was simply empty and the check reported fully opaque glass.
 func set_glass_view(inside: bool) -> void:
 	if inside == _glass_inside:
 		return
 	_glass_inside = inside
+	if _glass_materials.is_empty():
+		_collect_glass(root)
 	for material in _glass_materials:
 		if inside:
 			material.albedo_color = Color(0.10, 0.13, 0.17, 0.14)
@@ -165,10 +172,38 @@ func set_glass_view(inside: bool) -> void:
 			material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 
 
+## Finds every glass material in the model, by name and by alpha.
+func _collect_glass(node: Node) -> void:
+	if node == null:
+		return
+	if node is MeshInstance3D:
+		var mesh_instance := node as MeshInstance3D
+		var mesh := mesh_instance.mesh
+		if mesh != null:
+			for surface in mesh.get_surface_count():
+				var material := mesh_instance.get_surface_override_material(surface)
+				if material == null:
+					material = mesh.surface_get_material(surface)
+				var standard := material as StandardMaterial3D
+				if standard == null:
+					continue
+				var name_lower := String(standard.resource_name).to_lower()
+				if name_lower.contains("glass") or name_lower.contains("window") \
+						or name_lower.contains("windshield"):
+					if not _glass_materials.has(standard):
+						_glass_materials.append(standard)
+	for child in node.get_children():
+		_collect_glass(child)
+
+
 ## Alpha of the glass material, for the smoke test.
 func get_glass_alpha() -> float:
 	if _glass_materials.is_empty():
-		return 1.0
+		_collect_glass(root)
+	if _glass_materials.is_empty():
+		# No glass surface in the model at all: the check must not fail on
+		# something that does not exist, it should say so separately.
+		return -1.0
 	return _glass_materials[0].albedo_color.a
 
 

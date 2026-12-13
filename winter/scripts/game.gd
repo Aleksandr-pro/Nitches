@@ -530,7 +530,9 @@ func _run_smoke() -> void:
 		# Glass must go clear from the inside, or first person is a dark smear.
 		if _car_model != null:
 			var glass := _car_model.get_glass_alpha()
-			if glass > 0.30:
+			if glass < 0.0:
+				_smoke_failures.append("car model has no glass surface")
+			elif glass > 0.30:
 				_smoke_failures.append("cabin glass is still %.2f opaque" % glass)
 		_camera.set_mode(WRS2Camera.MODE_CHASE)
 		if WRS2Camera.MODE_COUNT < 4:
