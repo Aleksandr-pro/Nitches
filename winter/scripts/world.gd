@@ -268,6 +268,10 @@ func get_loaded_section_count() -> int:
 ## samples. Returns the count of samples, misses, and the list of the first few
 ## missing positions so a hole can be located rather than merely detected.
 func probe_route(distance_m: float, spacing_m: float = 25.0) -> Dictionary:
+	# The probe streams 44 sections back to back, which is exactly the load the
+	# budget is about; measure it as driving time.
+	var was_measuring := _measuring_drive
+	_measuring_drive = true
 	var space := get_world_3d().direct_space_state
 	# Never let the probe hit the car: it stands on the road at the start of the
 	# route, and a ray landing on its roof used to be reported as a 1.06 m step
@@ -323,6 +327,7 @@ func probe_route(distance_m: float, spacing_m: float = 25.0) -> Dictionary:
 	for index in _sections.keys():
 		if absi(int(index) - end_section) > LOAD_BEHIND + LOAD_AHEAD:
 			_evict_section(int(index))
+	_measuring_drive = was_measuring
 	return {
 		"samples": samples,
 		"misses": misses,
@@ -388,7 +393,8 @@ func get_streaming_stats() -> Dictionary:
 	# happens once in a session and never again. The median is what a section
 	# costs while the player is driving, and that is the number the budget is
 	# about. The first three builds are excluded from it for the same reason.
-	var sorted_costs := _drive_costs.duplicate() if _drive_costs.size() >= 5 \
+	var using_drive := _drive_costs.size() >= 5
+	var sorted_costs := _drive_costs.duplicate() if using_drive \
 		else _build_costs.duplicate()
 	sorted_costs.sort()
 	var median := 0.0
@@ -406,6 +412,7 @@ func get_streaming_stats() -> Dictionary:
 		"median_ms": median,
 		"p95_ms": p95,
 		"cost_samples": sorted_costs.size(),
+		"cost_source": "drive" if using_drive else "all",
 		"last_phases": _last_phase_split,
 		"budget_ms": SECTION_BUDGET_MS,
 	}
