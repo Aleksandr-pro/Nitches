@@ -172,6 +172,7 @@ var _diagnostic_wheels := 8
 ## Prints the first few frames of tyre force on one wheel: needed to tell
 ## "the engine is not pushing" from "the tyre is not accepting the push".
 var _diagnostic_drive := 6
+var _diagnostic_aero := 6
 ## Track width measured from the real model; survives the _ready() rebuild.
 var _measured_track := TRACK
 
@@ -666,11 +667,25 @@ func _engine_torque() -> float:
 # Aero and body state
 # --------------------------------------------------------------------------
 func _apply_aero(forward: Vector3, up: Vector3, speed: float) -> void:
+	if _diagnostic_aero > 0:
+		_diagnostic_aero -= 1
+		print("[wrs2-diag] aero/balance: speed=%.1f m/s drag=%.0f N downforce=%.0f N up_y=%+.3f grounded=%d mass=%d"
+			% [speed, 0.5 * AIR_DENSITY * DRAG_AREA * speed * speed,
+				DOWNFORCE_AREA * 0.5 * AIR_DENSITY * speed * speed, up.y,
+				_count_grounded(), int(mass)])
 	if speed > 0.1:
 		var drag := 0.5 * AIR_DENSITY * DRAG_AREA * speed * speed
 		apply_central_force(-forward * drag)
 	# Downforce is what keeps a fast car planted instead of skating.
 	apply_central_force(-up * DOWNFORCE_AREA * 0.5 * AIR_DENSITY * speed * speed)
+
+
+func _count_grounded() -> int:
+	var count := 0
+	for wheel in _wheels:
+		if wheel.grounded:
+			count += 1
+	return count
 
 
 func _update_airborne(up: Vector3) -> void:
