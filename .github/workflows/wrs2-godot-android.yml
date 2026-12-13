@@ -523,7 +523,13 @@ jobs:
         run: |
           set -euo pipefail
           VER=$(grep -m1 'version/name=' winter/export_presets.cfg | sed 's/.*="//; s/"//')
-          TAG="wrs2-${VER}-${{ github.run_number }}"
+          TAG="wrs2-${VER}-${{ github.run_number }}-${{ github.run_attempt }}"
+          # The attempt is part of the tag because a re-run keeps the run number:
+          # a second attempt used to collide with the release the first attempt
+          # had already published, and the build failed at the last step after a
+          # green smoke test. And anything left under this exact tag - a draft
+          # from a half-finished attempt - goes first, so create is always clean.
+          gh release delete "$TAG" --yes --cleanup-tag || true
           for id in $(gh api "repos/${{ github.repository }}/releases?per_page=30" --jq '.[] | select(.draft and (.tag_name | startswith("wrs2-"))) | .id'); do
             gh api -X DELETE "repos/${{ github.repository }}/releases/$id" || true
           done
