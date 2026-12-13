@@ -52,6 +52,9 @@ var network: WRS2RoadNetwork
 var _sections: Dictionary = {}
 var _material_cache: Dictionary = {}
 var _needle_material_cache: StandardMaterial3D = null
+var _post_mesh: BoxMesh = null
+var _post_material: StandardMaterial3D = null
+var _post_shape: BoxShape3D = null
 ## Sections requested but not yet built (budget hit).
 var _queue: Array[int] = []
 var _hint_section := 0
@@ -911,6 +914,82 @@ func _build_terrain(root: Node3D, index: int) -> void:
 	collision_shape.shape = shape
 	body.add_child(collision_shape)
 	root.add_child(body)
+
+
+# --------------------------------------------------------------------------
+# Props: reflector posts and trees
+# --------------------------------------------------------------------------
+func _build_props(root: Node3D, index: int) -> void:
+	_add_reflector_posts(root, index)
+	_add_trees(root, index)
+
+
+func _add_reflector_posts(root: Node3D, index: int) -> void:
+	var points := network.section_points(index)
+	if points.is_empty():
+		return
+	# One pair every 34 m = ~17 pairs per section. Keyed to absolute arc length
+	# so posts do not bunch up at section boundaries.
+	const SPACING := 34.0
+	# Shared resources, created once. A BoxMesh and a StandardMaterial3D per
+	# section is a new shader compile and a new mesh upload on every stream, and
+	# posts are the cheapest thing in the world - they should not cost anything.
+	if _post_mesh == null:
+		_post_mesh = BoxMesh.new()
+		_post_mesh.size = Vector3(0.09, 1.05, 0.09)
+	if _post_material == null:
+		_post_material = StandardMaterial3D.new()
+		_post_material.albedo_color = Color(0.86, 0.88, 0.90)
+		_post_material.roughness = 0.55
+	if _post_shape == null:
+		_post_shape = BoxShape3D.new()
+		_post_shape.size = Vector3(0.12, 1.0, 0.12)
+	var body := StaticBody3D.new()
+	body.name = "Posts"
+	body.collision_layer = 1
+	body.collision_mask = 0
+	var buffer := PackedFloat32Array()
+	var section_start := network.point_position(index, 0)
+	var shapes_made := 0
+	for point_index in points.size():
+		var point: Dictionary = points[point_index]
+		var arc: float = point["s"]
+		if fposmod(arc, SPACING) > 10.0:
+			continue
+		var centre: Vector3 = point["pos"]
+		var heading: float = point["heading"]
+		var half_width: float = point["half_width"]
+		var normal := Vector3(cos(heading), 0.0, -sin(heading))
+		var post_sides: Array[float] = [-1.0, 1.0]
+		for side in post_sides:
+			var offset: float = side * (half_width + SHOULDER_WIDTH * 0.55)
+			var origin := centre + normal * offset + Vector3.UP * 0.42
+			# Identity basis: three rows, each followed by one origin component.
+			buffer.append_array([1.0, 0.0, 0.0, origin.x,
+				0.0, 1.0, 0.0, origin.y,
+				0.0, 0.0, 1.0, origin.z])
+			# Only the near posts get a collider; the rest are scenery.
+			if origin.distance_to(section_start) <= 160.0:
+				var shape := CollisionShape3D.new()
+				shape.shape = _post_shape
+				shape.position = origin
+				body.add_child(shape)
+				shapes_made += 1
+	if buffer.is_empty():
+		return
+	var multimesh := MultiMesh.new()
+	multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	multimesh.mesh = _post_mesh
+	multimesh.instance_count = buffer.size() / 12
+	multimesh.buffer = buffer
+	var instance := MultiMeshInstance3D.new()
+	instance.name = "RoadsidePosts"
+	instance.multimesh = multimesh
+	instance.material_override = _post_material
+	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(instance)
+	if shapes_made > 0:
+		root.add_child(body)
 
 
 # --------------------------------------------------------------------------
