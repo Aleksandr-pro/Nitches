@@ -531,6 +531,17 @@ func _run_smoke() -> void:
 	if not is_finite(float(drive_state.get("rpm", 0.0))):
 		_smoke_failures.append("engine rpm became non-finite")
 
+	# The spawn height and the suspension's resting height are defined in two
+	# files and must agree to the millimetre. When they disagreed, the car
+	# spawned above the reach of its own wheel raycasts and fell through a road
+	# that was perfectly solid - an entire build went into finding that.
+	var expected_rest := WRS2Vehicle.SUSPENSION_REST - WRS2Vehicle.REST_COMPRESSION \
+		+ WRS2Vehicle.WHEEL_RADIUS
+	if absf(expected_rest - WRS2RoadNetwork.RESTING_HEIGHT) > 0.005:
+		_smoke_failures.append(
+			"suspension constants disagree: vehicle says %.3f m, road says %.3f m"
+			% [expected_rest, WRS2RoadNetwork.RESTING_HEIGHT])
+
 	_smoke_stage = "check-ground"
 	print("[wrs2-smoke] stage ", _smoke_stage)
 

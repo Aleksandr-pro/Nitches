@@ -46,8 +46,16 @@ const WHEEL_INERTIA := 1.45            # kg m^2, tyre + rim + hub
 ## Free length of the spring, in metres, and the static compression that
 ## carries the car.  Stiffness is derived so a wheel at rest settles by
 ## REST_COMPRESSION, which keeps the ride height correct for any mass tweak.
-const SUSPENSION_REST := 0.24
-const REST_COMPRESSION := 0.105
+##
+## These three numbers took a build to get right, so they are documented:
+## the ray length is REST + WHEEL_RADIUS + TRAVEL, and a ray that is too short
+## does not "fail loudly" - it just never finds the ground, the springs produce
+## no force, and the car sinks straight through the road while every other
+## system reports healthy. With REST 0.24 the reach was 1.135 m from the hub
+## while a car spawned 1.2 m up needs 1.535 m. The car now rides at 0.615 m
+## above the road, which is right for an R8 (1.25 m tall, ~12 cm of clearance).
+const SUSPENSION_REST := 0.36
+const REST_COMPRESSION := 0.08
 const SPRING_STIFFNESS := MASS_KG * 9.81 / 4.0 / REST_COMPRESSION
 ## Damping ratio 0.55 of critical: firm enough to stop the body bouncing after
 ## a crest, soft enough that the car still takes a set and rolls.
@@ -56,7 +64,7 @@ const SUSPENSION_DAMPING := DAMPING_RATIO * 2.0 * sqrt(SPRING_STIFFNESS * MASS_K
 ## How far the wheel can droop below the static position before it leaves the
 ## ground entirely.  Without this the raycast length is the only limit and the
 ## car floats a few centimetres above crests.
-const SUSPENSION_TRAVEL := 0.16
+const SUSPENSION_TRAVEL := 0.20
 
 # ---------------------------------------------------------------- drivetrain
 const GEAR_COUNT := 7

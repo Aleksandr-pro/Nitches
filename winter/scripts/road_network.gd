@@ -41,6 +41,11 @@ const MIN_RADIUS := 55.0
 ## meets a new one every couple of minutes.
 const BIOME_PATTERN: Array[int] = [0, 0, 1, 1, 2, 2, 0, 3, 1, 4, 4, 2, 3]
 
+## Height of the body origin above the road when the car rests on its springs.
+## Must match the suspension constants in vehicle.gd (REST - REST_COMPRESSION +
+## WHEEL_RADIUS = 0.36 - 0.08 + 0.335).
+const RESTING_HEIGHT := 0.615
+
 const BIOME_NAMES: Array[String] = ["forest", "pass", "fields", "lake", "village"]
 ## Half width of the driving surface per biome, in metres. A pass is narrower
 ## because it is cut into a cliff; fields are wide because they are a highway.
@@ -322,7 +327,11 @@ func spawn_transform(section: int = 0, step: int = 0) -> Transform3D:
 	var forward := Vector3(sin(heading), 0.0, cos(heading))
 	# Godot cars face -Z, so the basis must look along the road direction.
 	var basis := Basis.looking_at(forward, Vector3.UP)
-	return Transform3D(basis, position + Vector3.UP * 1.2)
+	# Exactly the resting height of the suspension, so the car starts on its
+	# wheels instead of dropping onto them: a 1.2 m drop put the car above the
+	# reach of its own raycasts for the first frames, which is how a whole build
+	# was spent watching it fall through a perfectly good road.
+	return Transform3D(basis, position + Vector3.UP * RESTING_HEIGHT)
 
 
 func biome_name(index: int) -> String:
