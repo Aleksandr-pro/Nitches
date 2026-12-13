@@ -1016,7 +1016,6 @@ func _add_trees(root: Node3D, index: int) -> void:
 	# plain Array assigns in constant time, and the whole thing is converted to a
 	# packed buffer once, in C++.
 	var plain: Array = []
-	plain.resize(target * 12, 0.0)
 	var colours: PackedColorArray = PackedColorArray()
 	colours.resize(target)
 	var written := 0
