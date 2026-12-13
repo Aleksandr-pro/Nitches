@@ -203,6 +203,74 @@ func get_loaded_section_count() -> int:
 ## built: the shape is not in the physics space, the body is not in the tree, or
 ## the ray mask does not match the layer. Shooting rays down from above a known
 ## road point separates them without any of the car's own state.
+## Ground probe that walks the whole route instead of one section.
+##
+## The acceptance criterion for the endless world is 20 km with no hole and no
+## seam, and driving it would cost eight minutes of CI per run. Walking the
+## centre line and shooting a ray straight down is the same claim tested
+## directly: over 20 km, is there solid road under every single sample.
+##
+## `distance_m` is how far along the route to probe, `spacing_m` the gap between
+## samples. Returns the count of samples, misses, and the list of the first few
+## missing positions so a hole can be located rather than merely detected.
+func probe_route(distance_m: float, spacing_m: float = 25.0) -> Dictionary:
+	var space := get_world_3d().direct_space_state
+	var samples := 0
+	var misses := 0
+	var missing: Array[String] = []
+	var worst_gap := 0.0
+	var worst_gap_at := 0.0
+	var previous_y := INF
+	var travelled := 0.0
+	while travelled < distance_m:
+		var section := int(floor(travelled / WRS2RoadNetwork.SECTION_LENGTH))
+		var within := travelled - float(section) * WRS2RoadNetwork.SECTION_LENGTH
+		ensure_section_loaded(section)
+		var centre := network.point_position_fraction(section, within)
+		samples += 1
+		var from := centre + Vector3.UP * 40.0
+		var query := PhysicsRayQueryParameters3D.create(from, from - Vector3.UP * 80.0, 1)
+		var hit := space.intersect_ray(query)
+		if hit.is_empty():
+			misses += 1
+			if missing.size() < 5:
+				missing.append("s=%.0fm" % travelled)
+		else:
+			# A seam shows up as the surface being much further from the centre
+			# line than the road's own crown allows.
+			var surface_y: float = hit["position"].y
+			var gap := absf(surface_y - centre.y)
+			if gap > worst_gap:
+				worst_gap = gap
+				worst_gap_at = travelled
+			if previous_y != INF and absf(surface_y - previous_y) > 3.0:
+				misses += 1
+				if missing.size() < 5:
+					missing.append("step at %.0fm" % travelled)
+			previous_y = surface_y
+		travelled += spacing_m
+	# Keep only the sections around the far end: everything behind the probe was
+	# only needed to answer the question and is not worth carrying.
+	var end_section := int(floor(distance_m / WRS2RoadNetwork.SECTION_LENGTH))
+	for index in _sections.keys():
+		if absi(int(index) - end_section) > LOAD_BEHIND + LOAD_AHEAD:
+			_evict_section(int(index))
+	return {
+		"samples": samples,
+		"misses": misses,
+		"missing": missing,
+		"worst_gap_m": worst_gap,
+		"worst_gap_at_m": worst_gap_at,
+	}
+
+
+## Builds a section immediately, outside the streaming budget, for probes that
+## are not measuring build cost.
+func ensure_section_loaded(index: int) -> void:
+	if not _sections.has(index):
+		_ensure_section(index)
+
+
 func probe_ground() -> Dictionary:
 	var space := get_world_3d().direct_space_state
 	var hits := 0

@@ -233,6 +233,22 @@ func point_position(index: int, step: int) -> Vector3:
 	return position
 
 
+## Road centre exactly `within` metres into a section, without snapping to the
+## 10 m point grid. Used by the route probe, which samples at 25 m spacing.
+func point_position_fraction(index: int, within: float) -> Vector3:
+	var points := section_points(index)
+	var clamped := clampf(within, 0.0, SECTION_LENGTH)
+	var unit := clamped / POINT_SPACING
+	var low := clampi(int(floor(unit)), 0, points.size() - 1)
+	var high := clampi(low + 1, 0, points.size() - 1)
+	var a: Dictionary = points[low]
+	var b: Dictionary = points[high]
+	var t := clampf(unit - float(low), 0.0, 1.0)
+	var pa: Vector3 = a["pos"]
+	var pb: Vector3 = b["pos"]
+	return pa.lerp(pb, t)
+
+
 ## Nearest point on the road to a world position, searching a window of
 ## sections around `hint_section`. Returns {"pos", "distance", "biome",
 ## "half_width", "section", "step", "heading"}.

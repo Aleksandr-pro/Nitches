@@ -79,7 +79,7 @@ func _ready() -> void:
 		_smoke_stage = "smoke"
 		# Watchdog: whatever happens, the run terminates and says where it got
 		# stuck.  A CI harness that waits forever is worse than a failure.
-		var watchdog := get_tree().create_timer(75.0, true, false, true)
+		var watchdog := get_tree().create_timer(150.0, true, false, true)
 		watchdog.timeout.connect(_on_smoke_watchdog)
 		_run_smoke()
 	else:
@@ -181,6 +181,8 @@ func _make_loop(stream: AudioStream, volume_db: float) -> AudioStreamPlayer:
 # Frame loop
 # --------------------------------------------------------------------------
 var _spawn_trace := 0
+## Filled by the 20 km route probe; published in the smoke report.
+var _route_report: Dictionary = {}
 
 
 func _physics_process(_delta: float) -> void:
@@ -731,6 +733,27 @@ func _run_smoke() -> void:
 	if ride_delta < 0.25 or ride_delta > 1.2:
 		_smoke_failures.append("ride height %.2f m is wrong" % ride_delta)
 
+	# ------------------------------------------------------------------
+	# Stage 0 acceptance: 20 km of endless road with no hole and no seam.
+	# ------------------------------------------------------------------
+	_smoke_stage = "check-route"
+	print("[wrs2-smoke] stage ", _smoke_stage)
+	var route := _world.probe_route(20000.0, 25.0)
+	_route_report = route
+	print("[wrs2-smoke] route: samples=%d misses=%d worst_gap=%.2fm at %.0fm missing=%s"
+		% [int(route["samples"]), int(route["misses"]), float(route["worst_gap_m"]),
+			float(route["worst_gap_at_m"]), str(route["missing"])])
+	if int(route["misses"]) > 0:
+		_smoke_failures.append(
+			"the route has %d holes in 20 km: %s"
+			% [int(route["misses"]), str(route["missing"])])
+	if float(route["worst_gap_m"]) > 2.0:
+		_smoke_failures.append(
+			"the road surface jumps %.1f m at %.0f m along the route (seam)"
+			% [float(route["worst_gap_m"]), float(route["worst_gap_at_m"])])
+	# Put the car back on the road where the probe left the streaming state.
+	_world.update_streaming(_vehicle.global_position)
+
 	_smoke_stage = "check-steering"
 	print("[wrs2-smoke] stage ", _smoke_stage)
 	# 5. Steering must change the car's heading through the tyre model.  The
@@ -803,6 +826,7 @@ func _run_smoke() -> void:
 		"surfaces": surfaces.keys(),
 		"travelled_m": travelled,
 		"worst_road_offset_m": worst_offset,
+		"route": _route_report,
 		"peak_speed_kmh": peak_speed * 3.6,
 		"top_gear": top_gear,
 
