@@ -191,6 +191,21 @@ func section_points(index: int) -> Array[Dictionary]:
 	# dropped through a seam once per section - and the seams were invisible in
 	# every diagnostic, because each section looked complete on its own.
 	for step in INTERVALS + 1:
+		if step == INTERVALS:
+			# The last station IS the next section's first station, so take it
+			# from the state that section starts with instead of integrating 60
+			# more steps to the same place. Two integration paths put the two
+			# ends a few centimetres apart and leave a crack at every seam -
+			# exactly what the 20 km probe found at 1800 m.
+			var end_state := _state_at(index + 1)
+			points.append({
+				"pos": end_state["pos"],
+				"heading": float(end_state["heading"]),
+				"biome": biome,
+				"half_width": half_width,
+				"s": s0 + SECTION_LENGTH,
+			})
+			break
 		var s := s0 + float(step) * POINT_SPACING
 		points.append({
 			"pos": Vector3(pos.x, height_at_s(s), pos.z),
