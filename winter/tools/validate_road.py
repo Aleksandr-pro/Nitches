@@ -16,7 +16,10 @@ Invariants:
   * no gradient above 10% (a ploughed winter road cannot exceed this);
   * elevation stays inside a fixed band over 120 km (no drift);
   * distant sections never come close to each other (no self-crossing, so the
-    world can never fold onto itself).
+    world can never fold onto itself);
+  * the ruts are grooves a car of this track actually fits into, on every road
+    width the biomes use, and the ruts are not deeper than the wheel radius -
+    a groove deeper than that is a trench.
 
 Usage: python3 winter/tools/validate_road.py
 """
@@ -32,6 +35,16 @@ INTERVALS = 60
 MIN_RADIUS = 55.0
 MAX_GRADIENT = 0.10
 SECTIONS_TO_CHECK = 200
+
+# Ruts, mirroring road_network.gd and vehicle.gd.
+BIOME_HALF_WIDTH = [4.6, 4.2, 5.6, 5.6, 5.0]
+BIOME_NAMES = ["forest", "pass", "fields", "lake", "village"]
+RUT_DEPTH = [0.034, 0.052, 0.006, 0.030, 0.004]
+RUT_WHEEL_HALF = 0.81          # half the car's 1.62 m track
+RUT_WIDTH = 0.34               # half width of a groove at the top
+RUT_DRIFT = 0.16
+WHEEL_RADIUS = 0.335
+CAR_HALF_WIDTH = 0.90          # a car's mirrors are the widest thing on it
 
 
 def make_noise(seed: int, frequency: float, octaves: int) -> list[tuple[float, float, float]]:
@@ -141,6 +154,52 @@ def main() -> int:
         failures.append("elevation drifts outside a plausible mountain band")
     if max(heights) - min(heights) < 40.0:
         failures.append("relief is too flat to read as a mountain road")
+
+    # --- ruts ---------------------------------------------------------------
+    # Four grooves per carriageway: two lanes, each with its own pair of wheel
+    # tracks. The thing that must hold is that a car's 1.62 m track matches a
+    # lane's pair, so its wheels sit in the grooves rather than straddling them.
+    for biome, half_width in enumerate(BIOME_HALF_WIDTH):
+        lane = half_width * 0.5
+        grooves = sorted(
+            lane_side * lane + wheel_side * RUT_WHEEL_HALF
+            for lane_side in (-1.0, 1.0)
+            for wheel_side in (-1.0, 1.0)
+        )
+        within_lane = grooves[1] - grooves[0]          # one lane's pair
+        across_centre = grooves[2] - grooves[1]        # the two lanes' inner grooves
+        name = BIOME_NAMES[biome]
+        print(f"ruts {name:8s}: {grooves[0]:+.2f} {grooves[1]:+.2f} "
+              f"{grooves[2]:+.2f} {grooves[3]:+.2f} m, "
+              f"wheel track {within_lane:.2f} m, lanes {across_centre:.2f} m apart")
+        if abs(within_lane - RUT_WHEEL_HALF * 2.0) > 0.01:
+            failures.append(
+                f"{name}: a lane's grooves are {within_lane:.2f} m apart, not the "
+                f"{RUT_WHEEL_HALF * 2.0:.2f} m of the car's track")
+        # The car has to fit its lane at all: mirror to mirror, inside the edge.
+        if lane + CAR_HALF_WIDTH > half_width + 0.01:
+            failures.append(
+                f"{name}: a {CAR_HALF_WIDTH * 2:.1f} m car does not fit a "
+                f"{half_width * 2:.1f} m road")
+        # Nothing forces the two lanes' grooves together, but if they land close
+        # enough the four grooves read as one wide smear rather than two lanes.
+        if across_centre < 2.0:
+            failures.append(
+                f"{name}: the two lanes are only {across_centre:.2f} m apart")
+    # A rut deeper than half the wheel radius would swallow the tyre.
+    for biome, depth in enumerate(RUT_DEPTH):
+        if depth >= WHEEL_RADIUS * 0.5:
+            failures.append(
+                f"{BIOME_NAMES[biome]}: ruts {depth * 100:.1f} cm deep against a "
+                f"{WHEEL_RADIUS * 100:.0f} cm wheel")
+    # The wander must stay well inside the gap to the neighbouring groove. The
+    # gap is one wheel track (1.62 m) between a lane's pair and two half widths
+    # minus that across the centre; the tighter of the two is the lane's, so
+    # anything up to a quarter of it keeps the grooves distinct and a wheel
+    # following a rut inside its own lane.
+    if RUT_DRIFT > RUT_WHEEL_HALF * 0.5:
+        failures.append(
+            f"rut wander of {RUT_DRIFT:.2f} m moves a groove towards the next one")
 
     # --- self-crossing -----------------------------------------------------
     minimum = float("inf")

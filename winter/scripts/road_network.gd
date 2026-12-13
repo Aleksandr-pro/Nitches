@@ -131,6 +131,108 @@ func height_at_s(s: float) -> float:
 	return _noise_height_a.get_noise_1d(s) * 42.0 + _noise_height_b.get_noise_1d(s) * 11.0
 
 
+## How deep the ruts are where a wheel actually runs, in metres, by biome.
+##
+## Ice and the packed pass keep their ruts: nothing ploughs them out, so they are
+## the ones that steer the car. Fresh snow on the fields is ploughed flat and the
+## village road is cleared to the asphalt.
+const RUT_DEPTH: Array[float] = [0.034, 0.052, 0.006, 0.030, 0.004]
+
+## Half the distance between the two wheel tracks of one car, in metres: the
+## same 1.62 m track as WRS2Vehicle.TRACK. A rut is only a rut if the wheels fit
+## in it, so this number and the car's are the same number.
+const RUT_WHEEL_HALF := 0.81
+## Half width of a groove, in metres: ruts are about 70 cm across at the top.
+const RUT_WIDTH := 0.34
+## How far the ruts wander either way along the road, in metres.
+const RUT_DRIFT := 0.16
+
+
+## Distance between the two grooves one car runs in. Used by the smoke test to
+## drive into a rut deliberately, and by the validator to fail a build where a
+## car no longer fits its own wheel tracks.
+static func rut_spacing() -> float:
+	return RUT_WHEEL_HALF * 2.0
+
+
+## How much lower the surface is than the road's camber line at a lateral
+## distance `offset` from the centre, at arc length `s`.
+##
+## A car drives in its lane, not down the middle of the road, so there are two
+## wheel tracks per lane - four grooves across the carriageway - and a low ridge
+## at each lane centre where the tyres push the snow aside. The depth is
+## continuous in `s`, so the ruts wander along the road the way real ones do, but
+## it never steps: a ridge the tyres could trip on would throw the car sideways
+## for no reason the player can see.
+func rut_depth(biome: int, s: float, offset: float, half_width: float) -> float:
+	var depth: float = RUT_DEPTH[biome]
+	if depth <= 0.0:
+		return 0.0
+	# 250 m period: ruts wander in and out over a section instead of running
+	# dead straight for 600 m, which is the one thing that looks fake.
+	var drift := RUT_DRIFT * _noise_surface.get_noise_1d(s)
+	var across := _distance_to_rut(offset, half_width, drift)
+	var in_rut := 1.0 - smoothstep(0.0, RUT_WIDTH, across)
+	# The ridge between the two wheel tracks of a lane: snow and slush pushed
+	# aside by the tyres, 25% of the rut depth and 30 cm wide, and RAISED above
+	# the camber line - it is snow that was displaced, not snow that was removed.
+	# That sign is what makes the groove read as a groove: the wheel sits 1.25
+	# rut depths below the ridge, not 0.75.
+	var lane := half_width * 0.5
+	var ridge := 0.25 * depth * (1.0 - smoothstep(0.0, 0.30, absf(absf(offset) - lane)))
+	return depth * in_rut - ridge
+
+
+## Distance from `offset` to the nearest groove centre, across both lanes.
+##
+## Written as a loop over two lane centres and two sides rather than four
+## hand-placed constants: the four grooves are not evenly spaced (1.49, 3.11 m
+## from the centre on a 4.6 m road), and hardcoding them would put them in the
+## wrong place the first time a biome's width changed.
+func _distance_to_rut(offset: float, half_width: float, drift: float) -> float:
+	var across := INF
+	var lane := half_width * 0.5
+	for lane_side in [-1.0, 1.0]:
+		var lane_centre: float = lane_side * lane
+		for wheel_side in [-1.0, 1.0]:
+			var groove := lane_centre + wheel_side * RUT_WHEEL_HALF + drift
+			across = minf(across, absf(offset - groove))
+	return across
+
+
+## The road surface, in metres, relative to the centre line. One function for the
+## mesh, the collider and the tyres: if they ever disagree, the car drives on
+## something the player cannot see.
+func surface_offset(biome: int, s: float, offset: float, half_width: float) -> float:
+	var lift := -0.028 * absf(offset)
+	return lift - rut_depth(biome, s, offset, half_width)
+
+
+## A point on the carriageway, as a rut: {"rut": 0..1, "across": metres from the
+## middle of the groove}. Empty off the carriageway or where nothing has cut
+## ruts, so the tyres get no rut grip where there is no rut.
+func rut_sample(biome: int, s: float, offset: float, half_width: float) -> Dictionary:
+	if RUT_DEPTH[biome] <= 0.0:
+		return {}
+	if absf(offset) > half_width:
+		return {}
+	var drift := RUT_DRIFT * _noise_surface.get_noise_1d(s)
+	var across := _distance_to_rut(offset, half_width, drift)
+	if across > RUT_WIDTH:
+		return {}
+	# Which side of the groove the wheel is on, signed: the tyres need a
+	# direction to be pulled in, not just a distance.
+	var nearest := 0.0
+	var lane := half_width * 0.5
+	for lane_side in [-1.0, 1.0]:
+		for wheel_side in [-1.0, 1.0]:
+			var groove: float = lane_side * lane + wheel_side * RUT_WHEEL_HALF + drift
+			if absf(offset - groove) <= across + 0.0001:
+				nearest = offset - groove
+				across = absf(nearest)
+	return {"rut": 1.0 - smoothstep(0.0, RUT_WIDTH, across), "across": nearest}
+
+
 func biome_for_section(index: int) -> int:
 	var slot := posmod(index, BIOME_PATTERN.size())
 	return BIOME_PATTERN[slot]
@@ -335,6 +437,7 @@ func nearest(world_position: Vector3, hint_section: int = 0) -> Dictionary:
 					"section": index,
 					"step": step,
 					"heading": float(point["heading"]),
+					"s": float(point["s"]),
 				}
 	return best
 

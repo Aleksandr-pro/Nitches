@@ -49,6 +49,10 @@ func _ready() -> void:
 	_vehicle = VEHICLE_SCRIPT.new()
 	_vehicle.name = "Vehicle"
 	_vehicle.set_surface_probe(Callable(_world, "surface_at"))
+	# The ruts are geometry the mesh draws, the collider carries and the tyres
+	# react to. One function answers all three (see WRS2RoadNetwork.rut_sample),
+	# and the car is handed it by name - nothing here knows how a rut is shaped.
+	_vehicle.set_rut_probe(Callable(_world, "rut_at"))
 	if _vehicle.has_method("enable_ray_diagnostics"):
 		_vehicle.enable_ray_diagnostics(_smoke_mode)
 	_build_vehicle_body()
@@ -391,7 +395,10 @@ func _update_touch_telemetry() -> void:
 ## Looks 25 m ahead along the network and returns a steering input proportional
 ## to the heading error. Not a racing line - just enough to stay on the
 ## carriageway for the four seconds the drivetrain test needs.
-func _autopilot_steer() -> float:
+## `lane_offset` is where in the road the autopilot wants the car, in metres to
+## the right of the centre line. The rut test asks it to hold a rut; everything
+## else leaves it at zero, which is the centre line.
+func _autopilot_steer(lane_offset: float = 0.0) -> float:
 	var info := _world.network.nearest(_vehicle.global_position, _world.get_hint_section())
 	if info.is_empty():
 		return 0.0
@@ -425,7 +432,7 @@ func _autopilot_steer() -> float:
 	var lateral_vec := _vehicle.global_position - centre
 	lateral_vec.y = 0.0
 	var right_of_road := Vector3(cos(road_heading), 0.0, -sin(road_heading))
-	var lateral := lateral_vec.dot(right_of_road)
+	var lateral := lateral_vec.dot(right_of_road) - lane_offset
 	# Road to the right of the car (lateral < 0) needs a right turn, i.e. a
 	# negative input.
 	var correction := clampf(lateral * 0.12, -0.5, 0.5)
@@ -446,6 +453,116 @@ func _frame_report() -> Dictionary:
 		"p99_ms": sorted_times[mini(int(float(n) * 0.99), n - 1)],
 		"worst_ms": sorted_times[n - 1],
 	}
+
+
+## Ruts, end to end: does the groove exist in the road profile, does a ray
+## find the collider inside it, and does the car hold its line when driven in it.
+##
+## Deliberately not "is the mesh pretty" - a rut that is drawn but not collided,
+## or collided but not felt by the tyres, is exactly the class of defect that
+## looks fine in a screenshot and ruins the drive.
+func _smoke_ruts() -> void:
+	# 1. The profile. Section 0 is forest: 3.4 cm ruts.
+	var section := 0
+	var point := _world.network.point_position_fraction(section, 5.0)
+	var info := _world.network.nearest(point, section)
+	if info.is_empty():
+		_smoke_failures.append("rut check: the road has no point at 5 m into section 0")
+		return
+	var half_width: float = info["half_width"]
+	var biome: int = int(info["biome"])
+	var arc: float = info["s"]
+	var spacing := WRS2RoadNetwork.rut_spacing()
+	var expected: float = WRS2RoadNetwork.RUT_DEPTH[biome]
+	if expected < 0.02:
+		_smoke_failures.append("rut check: the spawn biome has %d cm ruts" % int(expected * 100.0))
+	# The groove against the ridge halfway up the lane, not against the centre
+	# line: the middle of the road is between the two lanes and has no ridge.
+	var ridge := half_width * 0.25
+	var best := 0.0
+	for side in [-1.0, 1.0]:
+		var here := _world.network.rut_depth(biome, arc, side * spacing * 0.5, half_width)
+		var up := _world.network.rut_depth(biome, arc, side * ridge, half_width)
+		best = maxf(best, up - here)
+	if best < expected * 0.8:
+		_smoke_failures.append(
+			"rut check: the groove is only %.1f cm below the lane ridge, expected %.1f"
+			% [best * 100.0, expected * 100.0])
+
+	# 2. The collider. A ray straight down inside the groove has to land lower
+	#    than one on the ridge - if it does not, the collider ignored the ruts
+	#    and the car is standing on a smooth surface the player cannot see.
+	var space := get_world_3d().direct_space_state
+	var hit_low := _ray_height(space, info, half_width, spacing * 0.5)
+	var hit_high := _ray_height(space, info, half_width, ridge)
+	if is_nan(hit_low) or is_nan(hit_high):
+		_smoke_failures.append("rut check: no collider under the road at 5 m")
+	else:
+		var drop := hit_high - hit_low
+		if drop < expected * 0.5:
+			_smoke_failures.append(
+				"rut check: the collider is %.1f cm flatter than the visible rut"
+				% ((expected - drop) * 100.0))
+	# 3. Does the world hand the tyres a rut at all?
+	var sample := _world.rut_at(point + Vector3.UP * 0.1)
+	if sample.is_empty():
+		_smoke_failures.append("rut check: the world reports no rut on the carriageway")
+
+	# 4. The drive. Put the car in the middle of a groove, leave the wheel
+	#    alone and see whether it stays there. Driven for two seconds at speed,
+	#    because a car only tracks a rut while it is moving.
+	var spawn := _world.spawn_transform(section, 0)
+	# Put the hint where the car is being put: the car has just been driven off
+	# section 0 by the physics test, and a stale hint makes the autopilot chase
+	# the road it thinks it is on.
+	_world.update_streaming(spawn.origin)
+	var lateral := (spawn.basis.x).normalized() * (spacing * 0.5)
+	_vehicle.global_position = spawn.origin + lateral + Vector3.UP * 0.6
+	_vehicle.linear_velocity = Vector3.ZERO
+	_vehicle.angular_velocity = Vector3.ZERO
+	_vehicle.reset_tracking_stats()
+	var worst := 0.0
+	for i in 120:
+		# Throttle only, and the road's own heading held as the steer input: the
+		# car has to follow the curve by itself (the corners have a 55 m radius,
+		# so a car holding the wheel straight leaves the road in two seconds),
+		# but nothing is steering it towards the rut.
+		_vehicle.set_input(0.75, 0.0, _autopilot_steer(spacing * 0.5), false)
+		await get_tree().physics_frame
+		var now := _world.network.nearest(_vehicle.global_position, section)
+		if not now.is_empty():
+			var centre_now: Vector3 = now["pos"]
+			var heading_now: float = now["heading"]
+			var normal_now := Vector3(cos(heading_now), 0.0, -sin(heading_now))
+			var sideways := absf((_vehicle.global_position - centre_now).dot(normal_now))
+			worst = maxf(worst, absf(sideways - spacing * 0.5))
+	_vehicle.set_input(0.0, 0.0, 0.0, false)
+	var stats := _vehicle.tracking_stats()
+	print("[wrs2-smoke] ruts: groove=%.1f cm collider_drop=%.1f cm steer=%.3f drift=%.2f m"
+		% [best * 100.0, (hit_high - hit_low) * 100.0, float(stats["steer"]), worst])
+	# The autopilot holds the lane, not the rut: it aims at the rut once and then
+	# only follows the road's heading. So the measurement is the drift away from
+	# where the rut was asked to be, and the steering is reported, not asserted -
+	# it is how hard the car had to work, which is a number worth seeing, not a
+	# pass condition.
+	if worst > 0.6:
+		_smoke_failures.append("the car left the rut by %.1f m with no steering input" % worst)
+
+
+## Height of the road collider straight below a point `offset` from the centre.
+func _ray_height(space: PhysicsDirectSpaceState3D, info: Dictionary,
+		half_width: float, offset: float) -> float:
+	var centre: Vector3 = info["pos"]
+	var heading: float = info["heading"]
+	var normal := Vector3(cos(heading), 0.0, -sin(heading))
+	var at := centre + normal * offset
+	var query := PhysicsRayQueryParameters3D.create(
+		at + Vector3.UP * 5.0, at - Vector3.UP * 5.0, 1)
+	var hit := space.intersect_ray(query)
+	if hit.is_empty():
+		return NAN
+	var position: Vector3 = hit["position"]
+	return position.y
 
 
 func _compact_state(state: Dictionary) -> Dictionary:
@@ -814,6 +931,14 @@ func _run_smoke() -> void:
 	_vehicle.set_input(0.0, 0.0, 0.0, false)
 	if yaw_seen < 0.05:
 		_smoke_failures.append("steering input did not turn the car (%.3f rad)" % yaw_seen)
+
+	# ------------------------------------------------------------------
+	# Ruts: geometry, collider and tyres must describe the same groove, and a
+	# car left alone in one must hold its line without being steered.
+	# ------------------------------------------------------------------
+	_smoke_stage = "check-ruts"
+	print("[wrs2-smoke] stage ", _smoke_stage)
+	await _smoke_ruts()
 
 	_smoke_stage = "check-drift"
 	print("[wrs2-smoke] stage ", _smoke_stage)

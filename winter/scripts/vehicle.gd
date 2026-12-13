@@ -37,6 +37,14 @@ signal surface_changed(surface: String)
 const MASS_KG := 1660.0
 const WHEELBASE := 2.64
 const TRACK := 1.62
+## How much lateral grip a rut adds, at full depth: 45% more than the surface
+## alone. Enough that a car left alone settles into the groove and stays there,
+## small enough that the steering still wins.
+const RUT_LATERAL_GAIN := 0.45
+## Spring pulling a wheel towards the middle of its rut, as a fraction of the
+## wheel load per metre off centre. At 4 cm off centre this is 0.9% of the load:
+## a nudge, not a rail.
+const RUT_CENTRING := 0.22
 ## Centre of mass height above the ground when the car is at rest.
 const CG_HEIGHT := 0.47
 
@@ -116,6 +124,11 @@ const ROLLING_RESISTANCE := 0.014
 var _throttle := 0.0
 var _brake := 0.0
 var _steer := 0.0
+## How much steering the car needed, accumulated, while it was being left alone
+## in a rut. Read by the smoke test, reset by it: measuring "the car tracks the
+## ruts" from outside the car would mean a second copy of the physics.
+var tracking_steer := 0.0
+var tracking_samples := 0
 var _handbrake := false
 var _drift_mode := false
 var _input_enabled := true
@@ -157,6 +170,11 @@ class Wheel:
 	var longitudinal_force := 0.0
 	var lateral_force := 0.0
 	var surface := "snow"
+	## Metres from the centre of the rut this wheel is running in, if any.
+	## 0 means the tyre is exactly in the groove the cars before it left.
+	var rut_offset := 0.0
+	## How much of the rut this wheel is in, 0..1: set by the road profile.
+	var rut_grip := 0.0
 	## 0..1, how far past the grip limit this tyre is.  Drives the skid sound.
 	var skid := 0.0
 
@@ -247,6 +265,8 @@ func set_input(throttle: float, brake: float, steer: float, handbrake: bool) -> 
 	_brake = clampf(brake, 0.0, 1.0)
 	_steer = clampf(steer, -1.0, 1.0)
 	_handbrake = handbrake
+	tracking_steer += absf(_steer)
+	tracking_samples += 1
 
 
 func set_drift_mode(enabled: bool) -> void:
@@ -255,6 +275,20 @@ func set_drift_mode(enabled: bool) -> void:
 
 func is_drift_mode() -> bool:
 	return _drift_mode
+
+
+func reset_tracking_stats() -> void:
+	tracking_steer = 0.0
+	tracking_samples = 0
+
+
+## Share of the steering authority the driver was using on average, 0..1, and
+## how many samples it is made of.
+func tracking_stats() -> Dictionary:
+	if tracking_samples == 0:
+		return {"steer": 0.0, "samples": 0}
+	return {"steer": tracking_steer / float(tracking_samples),
+		"samples": tracking_samples}
 
 
 ## Called after a teleport: the camera rig snaps instead of sweeping through
@@ -295,10 +329,18 @@ func attach_model(model: WRS2CarModel) -> void:
 # Surface sampling
 # --------------------------------------------------------------------------
 var _surface_probe: Callable = Callable()
+## Returns the road's rut data at a world position: {"rut": 0..1, "across": metres}.
+## Empty when there is no road under the point, which is also the honest answer
+## for a car in a field.
+var _rut_probe: Callable = Callable()
 
 
 func set_surface_probe(probe: Callable) -> void:
 	_surface_probe = probe
+
+
+func set_rut_probe(probe: Callable) -> void:
+	_rut_probe = probe
 
 
 func _probe_surface(world_position: Vector3) -> String:
@@ -306,6 +348,15 @@ func _probe_surface(world_position: Vector3) -> String:
 		return "snow"
 	var result: Variant = _surface_probe.call(world_position)
 	return String(result) if result != null else "snow"
+
+
+func _probe_rut(world_position: Vector3) -> Dictionary:
+	if not _rut_probe.is_valid():
+		return {}
+	var result: Variant = _rut_probe.call(world_position)
+	if result is Dictionary:
+		return result
+	return {}
 
 
 static func friction_for_surface(surface: String) -> float:
@@ -423,6 +474,13 @@ func _step_suspension(up: Vector3) -> void:
 		wheel.suspension_length = suspension_length
 		wheel.grounded = true
 		wheel.surface = _probe_surface(hit_point)
+		var rut := _probe_rut(hit_point)
+		if rut.is_empty():
+			wheel.rut_grip = 0.0
+			wheel.rut_offset = 0.0
+		else:
+			wheel.rut_grip = float(rut["rut"])
+			wheel.rut_offset = float(rut["across"])
 		if distance >= ray_length:
 			continue
 
@@ -513,6 +571,20 @@ func _apply_tyre_forces(delta: float, forward: Vector3, up: Vector3,
 		# --- lateral force ---------------------------------------------------
 		var lat_curve := -sin(1.50 * atan(9.0 * slip_angle))
 		var fy := lat_curve * lateral_mu * wheel.normal_force
+
+		# --- ruts ------------------------------------------------------------
+		# A wheel running in a groove is held by the sides of it. Modelling the
+		# sidewalls as an actual constraint is a heap of contact maths for
+		# something the player only feels as "the car tracks the ruts"; instead
+		# the tyre gets extra lateral grip proportional to how deep in the rut
+		# it is, and a spring towards the centre of the groove.
+		#
+		# Both are scaled by rut_grip, which the road profile sets to zero on
+		# the asphalt, so a cleared village road is not magically sticky.
+		if wheel.rut_grip > 0.001:
+			var extra := fy * RUT_LATERAL_GAIN * wheel.rut_grip
+			fy += extra
+			fy -= RUT_CENTRING * wheel.rut_offset * wheel.rut_grip * wheel.normal_force
 
 		# --- friction circle -------------------------------------------------
 		# The pair cannot exceed what the tyre can transmit in total.

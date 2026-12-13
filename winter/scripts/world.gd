@@ -595,6 +595,32 @@ func get_streaming_stats() -> Dictionary:
 	}
 
 
+## How deep in a rut a point on the road is: {"rut": 0..1, "across": metres}.
+##
+## Empty when the point is not on the carriageway - off the edge, or in a biome
+## that is ploughed flat - so the tyres get no rut grip where there is no rut.
+## The same network function that shaped the mesh and the collider answers this,
+## which is the only way the three can agree.
+func rut_at(world_position: Vector3) -> Dictionary:
+	var hint := network.section_for_position(world_position, _hint_section)
+	var info := network.nearest(world_position, hint)
+	if info.is_empty():
+		return {}
+	var half_width: float = info["half_width"]
+	var centre: Vector3 = info["pos"]
+	var heading: float = info["heading"]
+	var normal := Vector3(cos(heading), 0.0, -sin(heading))
+	var lateral := (world_position - centre).dot(normal)
+	if absf(lateral) > half_width:
+		return {}
+	var biome: int = int(info["biome"])
+	var arc: float = info["s"] + (world_position - centre).dot(
+		Vector3(sin(heading), 0.0, cos(heading)))
+	# The network answers, not a copy of its maths. The mesh, the collider and
+	# the tyres all ask this one function, so they cannot drift apart.
+	return network.rut_sample(biome, arc, lateral, half_width)
+
+
 ## What the game layer and the smoke test ask about.
 func surface_at(world_position: Vector3) -> String:
 	# Resolve against the road, not against a cached hint: the hint is advanced by
@@ -777,7 +803,33 @@ func _build_environment() -> void:
 # --------------------------------------------------------------------------
 ## Ribbon geometry: 7 lateral stations per point, with the shoulder rising so
 ## ploughed snow piles up against the lane edge.
-const LANE_STATIONS: Array[float] = [-1.0, -1.0, -0.62, -0.18, 0.18, 0.62, 1.0]
+## Across the carriageway, as a fraction of each biome's half width. The last two
+## entries are the shoulder station and its bank, both set to the edge.
+##
+## The middle stations are at the ruts: -0.496 and 0.496 of 4.6 m is 2.28 m from
+## the centre either way, which is exactly where the wheels of a 1.62 m track
+## car run. Two extra rows near each rut would give the groove a wall, but the
+## rut is 3.4 cm deep over 40 cm - one station is enough geometry, and every
+## station costs 60 vertices per section.
+##
+## The four grooves are at 0.67 and 0.44 of the half width from the centre, so
+## the stations are those fractions plus the lane ridge at 0.5. Two rows per
+## groove: a rut 3.4 cm deep over 70 cm read as a dent with one row, and as a
+## groove with two.
+const LANE_STATIONS: Array[float] = [
+	-1.0, -1.0, -0.675, -0.5, -0.325, 0.0, 0.325, 0.5, 0.675, 1.0,
+]
+
+
+## Rate of change of the rut depth across the road, for the analytic normals:
+## a finite difference of the same function the vertices use, so the shading
+## cannot disagree with the shape. Only the rut, not the crown - the crown's
+## slope is added by the caller.
+func _rut_slope(biome: int, arc: float, offset: float, half_width: float) -> float:
+	const STEP := 0.05
+	var plus := network.rut_depth(biome, arc, offset + STEP, half_width)
+	var minus := network.rut_depth(biome, arc, offset - STEP, half_width)
+	return (plus - minus) / (2.0 * STEP)
 
 
 func _build_road(root: Node3D, index: int) -> void:
@@ -819,22 +871,27 @@ func _build_road(root: Node3D, index: int) -> void:
 		surfaces.resize(station_count)
 		current.resize(station_count)
 		current_normals.resize(station_count)
+		var arc: float = point["s"]
 		for station_index in station_count:
 			var unit: float = LANE_STATIONS[station_index]
 			var offset := unit * half_width
-			# Crown: the middle is a few centimetres higher so water runs off,
-			# exactly like a real carriageway. The shoulder station is the
-			# ploughed bank and sits 30 cm higher.
-			var lift := -0.028 * absf(offset)
+			# Crown and ruts both come from the network, so the ribbon, the
+			# collider and the tyres describe the same surface.
+			var lift := network.surface_offset(biome, arc, offset, half_width)
 			var key := network.surface_key_for_lateral(
 				biome, absf(unit), centre + normal * offset)
 			if station_index == 0 or station_index == station_count - 1:
 				key = 4
-				lift += 0.30
+				# The shoulder is the ploughed bank: it has no ruts, and it
+				# stands 30 cm proud of the carriageway.
+				lift = -0.028 * absf(offset) + 0.30
 			current[station_index] = centre + normal * offset + Vector3.UP * lift
 			# Analytic normal: perpendicular to both the lateral direction and
 			# the road's own tangent, so no normal pass is needed at all.
-			var lateral := normal + Vector3.UP * (0.028 * signf(offset) / maxf(half_width, 0.1))
+			var slope := 0.028 * signf(offset)
+			if station_index != 0 and station_index != station_count - 1:
+				slope += _rut_slope(biome, arc, offset, half_width)
+			var lateral := normal + Vector3.UP * (slope / maxf(half_width, 0.1))
 			current_normals[station_index] = lateral.cross(forward).normalized()
 			surfaces[station_index] = key
 		if previous.size() > 0:
@@ -911,7 +968,13 @@ func _build_road_collision(root: Node3D, index: int) -> void:
 	# the physics shape. The first version used SurfaceTool, which reallocates on
 	# every add_vertex: 3044 vertices cost 50 ms of the section's build, which is
 	# twelve times the whole frame budget.
-	var units: Array[float] = [-1.35, -1.0, 0.0, 1.0, 1.35]
+	# Same across-road stations as the visible ribbon over the ruts, plus 35% of
+	# the half width either side: the collider has to reach past the shoulder, or
+	# a wheel that leaves the carriageway finds nothing under it. Both must agree
+	# about the rut, because a car standing in a visible rut but resting on a
+	# smooth collider is a car whose wheels hover.
+	var units: Array[float] = [-1.35, -1.0, -0.675, -0.5, -0.325, 0.0,
+		0.325, 0.5, 0.675, 1.0, 1.35]
 	var station_count := units.size()
 	var faces := PackedVector3Array()
 	faces.resize((points.size() - 1) * (station_count - 1) * 6)
@@ -925,11 +988,17 @@ func _build_road_collision(root: Node3D, index: int) -> void:
 		var normal := Vector3(cos(heading), 0.0, -sin(heading))
 		var current := PackedVector3Array()
 		current.resize(station_count)
+		var arc: float = point["s"]
+		var biome: int = point["biome"]
 		for station_index in station_count:
 			var offset: float = units[station_index] * half_width
+			# Beyond 1.0 the station is the shoulder, which has no ruts.
+			var lift := -0.028 * absf(offset)
+			if absf(units[station_index]) <= 1.0:
+				lift = network.surface_offset(biome, arc, offset, half_width)
 			current[station_index] = Vector3(
 				centre.x + normal.x * offset,
-				centre.y - 0.028 * absf(offset),
+				centre.y + lift,
 				centre.z + normal.z * offset)
 		if previous.size() > 0:
 			for station_index in station_count - 1:
