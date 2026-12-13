@@ -70,6 +70,7 @@ var _build_costs: Array[float] = []
 ## made the reported median say 12 ms when the real number was 2.
 var _drive_costs: Array[float] = []
 var _measuring_drive := false
+var _last_build_cost := 0.0
 var _last_split := ""
 var _last_phase_split := ""
 var peak_loaded := 0
@@ -171,24 +172,13 @@ func _drain_queue() -> void:
 	_queue.sort_custom(func(a: int, b: int) -> bool:
 		return absi(a - _hint_section) < absi(b - _hint_section))
 	var index: int = _queue.pop_front()
-	var started := Time.get_ticks_msec()
 	_ensure_section(index)
-	var cost := float(Time.get_ticks_msec() - started)
-	worst_build_ms = maxf(worst_build_ms, cost)
-	total_build_ms += cost
-	_build_costs.append(cost)
-	if _measuring_drive:
-		_drive_costs.append(cost)
-	_last_phase_split = _last_split
-	if cost > SECTION_BUDGET_MS:
-		# Over budget: say so loudly. This is the number that decides whether the
-		# game holds 30 fps on a budget phone, so it must never be guessed at.
-		print("[wrs2] section %d took %.1f ms (budget %.1f)" % [index, cost, SECTION_BUDGET_MS])
 
 
 func _ensure_section(index: int) -> void:
 	if _sections.has(index):
 		return
+	var build_started := Time.get_ticks_msec()
 	var root := Node3D.new()
 	root.name = "Section%d" % index
 	# Physics first: collision goes in before anything visible, so the car can
