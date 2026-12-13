@@ -309,7 +309,7 @@ jobs:
                   for line in selected:
                       if "[wrs2-smoke] FAIL" in line or "SCRIPT ERROR" in line or "[wrs2] world build" in line:
                           print(f"::error title=WRS-2 {log_path.name}::{annotation_escape(line[:900])}")
-                      elif "[wrs2-smoke] ground probe" in line or "[wrs2-smoke] collider" in line or "[wrs2-smoke] reason:" in line:
+                      elif "[wrs2-smoke] world ground" in line or "[wrs2-smoke] ground probe" in line or "[wrs2-smoke] collider" in line or "[wrs2-smoke] reason:" in line:
                           print(f"::error title=WRS-2 smoke reason::{annotation_escape(line[:300])}")
                       elif "[wrs2]" in line and "stage" in line:
                           print(f"::notice title=WRS-2 stage::{annotation_escape(line[:400])}")

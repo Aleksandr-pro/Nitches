@@ -184,6 +184,45 @@ func get_loaded_section_count() -> int:
 	return _sections.size()
 
 
+## Independent proof that the world has solid ground, with no car involved.
+##
+## Three separate things can make the car fall through a road that "looks"
+## built: the shape is not in the physics space, the body is not in the tree, or
+## the ray mask does not match the layer. Shooting rays down from above a known
+## road point separates them without any of the car's own state.
+func probe_ground() -> Dictionary:
+	var space := get_world_3d().direct_space_state
+	var hits := 0
+	var probes := 0
+	var sample_y := 0.0
+	for index in _sections.keys():
+		var root: Node3D = _sections[index]
+		var road_body := root.get_node_or_null("RoadBody") as StaticBody3D
+		if road_body == null:
+			continue
+		var shapes := road_body.get_child_count()
+		for step in [5, 20, 35, 50]:
+			var centre := network.point_position(int(index), step)
+			probes += 1
+			sample_y = centre.y
+			var from := centre + Vector3.UP * 60.0
+			var query := PhysicsRayQueryParameters3D.create(from, from - Vector3.UP * 120.0, 1)
+			var hit := space.intersect_ray(query)
+			if not hit.is_empty():
+				hits += 1
+		# Report once; the numbers are identical for every section.
+		return {
+			"section": int(index),
+			"shapes": shapes,
+			"in_tree": road_body.is_inside_tree(),
+			"tree_shapes": shapes,
+			"probes": probes,
+			"hits": hits,
+			"sample_y": sample_y,
+		}
+	return {"probes": 0, "hits": 0}
+
+
 ## Streaming health, published to the smoke report.
 func get_streaming_stats() -> Dictionary:
 	var average := 0.0

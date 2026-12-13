@@ -510,6 +510,16 @@ func _run_smoke() -> void:
 	if not is_finite(float(drive_state.get("rpm", 0.0))):
 		_smoke_failures.append("engine rpm became non-finite")
 
+	_smoke_stage = "check-ground"
+	print("[wrs2-smoke] stage ", _smoke_stage)
+	# Does the world have solid ground at all? This runs before anything is
+	# asked of the car, so a failure here is unambiguously the world's fault.
+	var ground_probe := _world.probe_ground()
+	print("[wrs2-smoke] world ground: ", JSON.stringify(ground_probe))
+	if int(ground_probe.get("hits", 0)) == 0:
+		_smoke_failures.append("no road surface is solid: %d of %d downward rays hit nothing"
+			% [int(ground_probe.get("hits", 0)), int(ground_probe.get("probes", 0))])
+
 	_smoke_stage = "check-suspension"
 	print("[wrs2-smoke] stage ", _smoke_stage)
 
