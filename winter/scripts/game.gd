@@ -503,36 +503,54 @@ func _smoke_ruts() -> void:
 			"rut check: the groove is only %.1f cm below the lane ridge, expected %.1f"
 			% [best * 100.0, expected * 100.0])
 
-	# 2. The collider. A ray straight down inside the groove has to land lower
-	#    than one on the ridge - if it does not, the collider ignored the ruts
-	#    and the car is standing on a smooth surface the player cannot see.
-	#    The stations the collision mesh actually has are what can be measured;
-	#    the grooves are laid out on them, so this is the real geometry and not a
-	#    sample between two triangles.
-	# The groove wanders, and the collider's station is fixed, so measure at THIS
-	# arc length's layout - drift included - and not at the average one. Three
-	# builds went on this: the collider was right and the test was asking about
-	# a groove that was 16 cm away at that point of the road.
+	# 2. The collider. The road the car stands on and the road the player sees are
+	#    built by two different functions from the same profile, and the failure
+	#    this catches is the one you cannot see in a screenshot: a collider that
+	#    ignored the ruts. So compare the collider against the profile at the
+	#    collider's OWN across-road stations - a polynomial the mesh does not
+	#    have is not a fair comparison - and require both the groove and the ridge
+	#    to be where the profile says, to within 3 mm.
 	var space := get_world_3d().direct_space_state
-	var drift := _world.network.rut_drift_at(arc)
-	var hit_low := _ray_height(space, info, half_width, 0, lane + drift)
-	var hit_high := _ray_height(space, info, half_width, 1, lane)
-	if is_nan(hit_low) or is_nan(hit_high):
-		_smoke_failures.append("rut check: no collider under the road at 5 m")
-	else:
-		var drop := hit_high - hit_low
-		if drop < expected * 0.5:
+	var centre_y: float = info["pos"].y
+	var groove_off := lane + WRS2RoadNetwork.RUT_WHEEL_HALF
+	var worst_error := 0.0
+	var measured_drop := 0.0
+	var high_y := NAN
+	for pair in [[0.5, lane], [0.675, groove_off]]:
+		var station_offset: float = half_width * float(pair[0])
+		var ray_y := _ray_height(space, info, half_width, 1, station_offset)
+		if is_nan(ray_y):
 			_smoke_failures.append(
-				"rut check: the collider is %.1f cm flatter than the visible rut"
-				% ((expected - drop) * 100.0))
-	# 3. Does the world hand the tyres a rut at all?
+				"rut check: no collider at %.2f m from the centre" % station_offset)
+			continue
+		var want := centre_y + _world.network.surface_offset(
+			biome, arc, station_offset, half_width)
+		worst_error = maxf(worst_error, absf(ray_y - want))
+		if float(pair[0]) > 0.6:
+			measured_drop = high_y - ray_y
+		else:
+			high_y = ray_y
+	if measured_drop < expected * 0.5:
+		_smoke_failures.append(
+			"rut check: the collider drops %.1f cm from the ridge into the groove, "
+			% (measured_drop * 100.0)
+			+ "the visible road drops %.1f" % (expected * 1.25 * 100.0))
+	if worst_error > 0.003:
+		_smoke_failures.append(
+			"rut check: the collider is %.1f cm away from the visible road"
+			% (worst_error * 100.0))
+	# 3. Does the world hand the tyres the same rut? A wheel in the groove has to
+	#    be told it is in one, at the place the mesh and the collider agree on.
 	var heading_here: float = info["heading"]
-	# At the groove this arc length actually has, wander included: see above.
-	var groove_point := point + Vector3(
-		cos(heading_here) * (lane + drift), 0.1, -sin(heading_here) * (lane + drift))
+	var groove_point := point + Vector3(cos(heading_here) * groove_off, 0.1,
+		-sin(heading_here) * groove_off)
 	var sample := _world.rut_at(groove_point)
 	if sample.is_empty():
 		_smoke_failures.append("rut check: the world reports no rut on the carriageway")
+	elif float(sample["rut"]) < 0.5:
+		_smoke_failures.append(
+			"rut check: a wheel in the groove is only %.0f%% in it"
+			% (float(sample["rut"]) * 100.0))
 
 	# 4. The drive. Put the car in the middle of a groove, leave the wheel
 	#    alone and see whether it stays there. Driven for two seconds at speed,
@@ -542,7 +560,9 @@ func _smoke_ruts() -> void:
 	# section 0 by the physics test, and a stale hint makes the autopilot chase
 	# the road it thinks it is on.
 	_world.update_streaming(spawn.origin)
-	# Centred in a lane, so its wheels are in that lane's grooves.
+	# Centred in a lane, so its wheels are in that lane's grooves. (It was put on
+	# the centre line in the first version, where its wheels sat 0.81 m from any
+	# groove - a rut test that never touched a rut.)
 	var lateral := (spawn.basis.x).normalized() * lane
 	_vehicle.global_position = spawn.origin + lateral + Vector3.UP * 0.6
 	_vehicle.linear_velocity = Vector3.ZERO
@@ -565,13 +585,21 @@ func _smoke_ruts() -> void:
 			worst = maxf(worst, absf(sideways - lane))
 	_vehicle.set_input(0.0, 0.0, 0.0, false)
 	var stats := _vehicle.tracking_stats()
-	print("[wrs2-smoke] ruts: groove=%.1f cm collider_drop=%.1f cm steer=%.3f drift=%.2f m"
-		% [best * 100.0, (hit_high - hit_low) * 100.0, float(stats["steer"]), worst])
+	var wheel_ruts := _vehicle.rut_report()
+	print("[wrs2-smoke] ruts: groove=%.1f cm collider_drop=%.1f cm error=%.1f mm steer=%.3f wander=%.2f m"
+		% [best * 100.0, measured_drop * 100.0, worst_error * 1000.0,
+			float(stats["steer"]), worst])
 	# The autopilot holds the lane, not the rut: it aims at the rut once and then
 	# only follows the road's heading. So the measurement is the drift away from
 	# where the rut was asked to be, and the steering is reported, not asserted -
 	# it is how hard the car had to work, which is a number worth seeing, not a
 	# pass condition.
+	# The wheels really are in grooves. Drift alone can be small because the
+	# autopilot is holding the lane, which says nothing about the ruts.
+	var in_rut: int = int(wheel_ruts.get("in_rut", 0))
+	if in_rut < 3:
+		_smoke_failures.append(
+			"only %d of 4 wheels were in a rut while driving down one" % in_rut)
 	if worst > 0.6:
 		_smoke_failures.append("the car left the rut by %.1f m with no steering input" % worst)
 

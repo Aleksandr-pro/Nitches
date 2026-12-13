@@ -277,6 +277,31 @@ func is_drift_mode() -> bool:
 	return _drift_mode
 
 
+## How many wheels were in a rut on their last ground contact, and how deep on
+## average. Recorded in the wheel loop, not recomputed here: a report that
+## re-probes the world can disagree with what the physics actually used.
+var _rut_wheels := 0
+var _rut_depth_sum := 0.0
+
+
+## Called once per physics frame, after the wheels have been probed.
+func _note_rut_contact() -> void:
+	_rut_wheels = 0
+	var depth_sum := 0.0
+	for wheel in _wheels:
+		if wheel.grounded and wheel.rut_grip > 0.5:
+			_rut_wheels += 1
+			depth_sum += wheel.rut_grip
+	_rut_depth_sum = depth_sum
+
+
+func rut_report() -> Dictionary:
+	return {
+		"in_rut": _rut_wheels,
+		"avg": _rut_depth_sum / maxf(float(_rut_wheels), 1.0),
+	}
+
+
 func reset_tracking_stats() -> void:
 	tracking_steer = 0.0
 	tracking_samples = 0
@@ -403,6 +428,7 @@ func _physics_process(delta: float) -> void:
 		wheel.steer = _steer_angle if wheel.front else 0.0
 
 	_step_suspension(up)
+	_note_rut_contact()
 	_apply_tyre_forces(delta, forward, up, velocity)
 	_apply_aero(forward, up, velocity.length())
 	_update_airborne(up)
