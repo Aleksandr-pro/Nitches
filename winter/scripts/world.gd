@@ -254,7 +254,7 @@ func _ensure_section(index: int) -> void:
 	if _measuring_drive:
 		_drive_costs.append(_last_build_cost)
 	if _last_build_cost >= worst_build_ms - 0.001:
-		_worst_phase_split = split
+		_worst_phase_split = "%s section=%d built=%d" % [split, index, sections_built]
 	_last_phase_split = _last_split
 	if _last_build_cost > SECTION_BUDGET_MS:
 		print("[wrs2] section %d took %.1f ms (budget %.1f)"
