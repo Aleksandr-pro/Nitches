@@ -469,7 +469,7 @@ func _run_smoke() -> void:
 	else:
 		var road := section_zero.get_node_or_null("Road") as MeshInstance3D
 		var terrain := section_zero.get_node_or_null("Terrain") as MeshInstance3D
-		var trees := section_zero.get_node_or_null("Trees") as MultiMeshInstance3D
+		var trees := _world.get_section_trees(0)
 		if road == null or road.mesh == null:
 			_smoke_failures.append("section 0 has no road mesh")
 		if terrain == null or terrain.mesh == null:
@@ -478,9 +478,10 @@ func _run_smoke() -> void:
 		if road_body == null:
 			_smoke_failures.append("section 0 has no road collision")
 		# Trees are biome dependent: the spawn section must have some, or the
-		# forest density parameter is wrong.
-		if trees == null or trees.multimesh == null or trees.multimesh.instance_count < 100:
-			_smoke_failures.append("section 0 has too few trees")
+		# forest density parameter is wrong. Counted across the section rather
+		# than on one node: the forest is built in chunks over several frames now.
+		if trees == 0:
+			_smoke_failures.append("section 0 has no trees")
 
 	# The endless claim, checked where it matters: the network must answer for
 	# sections 60 km in each direction, and those answers must be finite.
@@ -528,6 +529,15 @@ func _run_smoke() -> void:
 	if orientation == 1 or orientation == 5:
 		_smoke_failures.append("project is set to portrait orientation (%d)" % orientation)
 
+	# Scenery is built over frames, so it has to be proved to arrive: flush the
+	# queue the way the game's own _process would, and count the forest.
+	_world.build_pending_forest()
+	var spawn_trees := _world.get_section_trees(0)
+	if spawn_trees < 100:
+		_smoke_failures.append("section 0 has %d trees after the forest was flushed" % spawn_trees)
+	if _world.forest_pending() != 0:
+		_smoke_failures.append("forest queue did not empty")
+
 	# The touch controller must be present, visible and plugged into the car.
 	if _touch == null or not _touch.is_inside_tree():
 		_smoke_failures.append("touch controller is missing")
@@ -571,6 +581,11 @@ func _run_smoke() -> void:
 
 	# From here the car moves, so every streaming cost is one the player pays.
 	_world.begin_drive_measurement()
+	# The forest is built from real frame callbacks, not from the physics loop
+	# below: advancing the world by hand is not a frame, and trees placed there
+	# would be paid out of the test's time while a real player pays for them in
+	# frames that were going to happen anyway.
+	_world.set_forest_drain(false)
 	_sampling_frames = true
 	_smoke_stage = "check-physics"
 	print("[wrs2-smoke] stage ", _smoke_stage)

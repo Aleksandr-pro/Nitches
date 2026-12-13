@@ -170,6 +170,12 @@ func _warm_materials() -> void:
 ## uses a given material. Loading is allowed to take a second; driving is not
 ## allowed to take 40 ms in one frame.
 func _warm_build_caches() -> void:
+	# No forests here. A warm section is built and thrown away, and its forest
+	# job would outlive it - and worse, if the probe index happened to be a real
+	# section, the same trees would be built twice, once into the warm node and
+	# once into the live one.
+	var was_growing := _forests_enabled
+	_forests_enabled = false
 	var seen: Dictionary = {}
 	for probe in range(0, 40):
 		var biome := network.biome_for_section(probe)
@@ -184,6 +190,7 @@ func _warm_build_caches() -> void:
 		warm_root.queue_free()
 		if seen.size() >= 5:
 			break
+	_forests_enabled = was_growing
 	print("[wrs2] warmed %d biome materials before the first frame" % seen.size())
 
 
@@ -206,8 +213,11 @@ func update_streaming(car_position: Vector3) -> void:
 			_queue.append(index)
 	_drain_queue()
 	peak_loaded = maxi(peak_loaded, _sections.size())
-	# Scenery last: the road is what the car needs this frame.
-	_drain_forest()
+	# Scenery last: the road is what the car needs this frame. Not during the
+	# smoke test's physics run - frames advanced by hand for measurement should
+	# not be spent placing trees (see set_forest_drain).
+	if _forest_drain_enabled:
+		_drain_forest()
 
 
 ## Builds at most one queued section, nearest first, within the frame budget.
@@ -308,6 +318,21 @@ static func _phase_split(marks: Array[int]) -> String:
 		_span_ms(marks[4], marks[5])]
 
 
+## Trees placed in a section so far, across every chunk. The forest is built
+## over several frames, so no single node holds all of it.
+func get_section_trees(index: int) -> int:
+	if not _sections.has(index):
+		return 0
+	var total := 0
+	var root: Node3D = _sections[index]
+	for child in root.get_children():
+		if child is MultiMeshInstance3D and String(child.name).begins_with("Trees"):
+			var view := child as MultiMeshInstance3D
+			if view.multimesh != null:
+				total += view.multimesh.instance_count
+	return total
+
+
 func _evict_section(index: int) -> void:
 	var root: Node3D = _sections[index]
 	_sections.erase(index)
@@ -359,6 +384,8 @@ func probe_route(distance_m: float, spacing_m: float = 25.0) -> Dictionary:
 	# budget is about; measure it as driving time.
 	var was_measuring := _measuring_drive
 	_measuring_drive = true
+	var was_growing := _forests_enabled
+	_forests_enabled = false
 	var space := get_world_3d().direct_space_state
 	# Never let the probe hit the car: it stands on the road at the start of the
 	# route, and a ray landing on its roof used to be reported as a 1.06 m step
@@ -415,6 +442,11 @@ func probe_route(distance_m: float, spacing_m: float = 25.0) -> Dictionary:
 		if absi(int(index) - end_section) > LOAD_BEHIND + LOAD_AHEAD:
 			_evict_section(int(index))
 	_measuring_drive = was_measuring
+	_forests_enabled = was_growing
+	# Whatever the probe did queue, build now: a queue left over from the probe
+	# would be spent in the frames where the car is driving.
+	while not _forest_queue.is_empty():
+		_drain_forest()
 	return {
 		"samples": samples,
 		"misses": misses,
@@ -500,6 +532,22 @@ func _slowest_drive() -> Array[String]:
 				float(sample["props"]), float(sample["posts_ms"]),
 				float(sample["trees_ms"]), float(sample["attach"])])
 	return result
+
+
+## The smoke test drives physics in a tight loop, not in real frames: draining
+## the forest there would spend the test's time placing trees that the streaming
+## frames right after it will place anyway.
+func set_forest_drain(enabled: bool) -> void:
+	_forest_drain_enabled = enabled
+
+
+func forest_pending() -> int:
+	return _forest_queue.size()
+
+
+func build_pending_forest() -> void:
+	while not _forest_queue.is_empty():
+		_drain_forest()
 
 
 func begin_drive_measurement() -> void:
@@ -1145,7 +1193,7 @@ func _build_props(root: Node3D, index: int) -> void:
 	_add_reflector_posts(root, index)
 	var t1 := Time.get_ticks_usec()
 	# The forest is queued, not built: see _queue_forest.
-	_queue_forest(root, index)
+	_queue_forest(index)
 	var t2 := Time.get_ticks_usec()
 	_prop_split_last = [_span_ms(t0, t1), _span_ms(t1, t2)]
 
@@ -1236,11 +1284,18 @@ const FOREST_CHUNK := 64
 const FOREST_FRAME_BUDGET_MS := 2.0
 
 var _forest_queue: Array = []
+## Off while the route probe streams forty sections: the probe asks whether the
+## road has holes, not whether the forest is pretty, and forty forests nobody
+## will ever see were left sitting in the queue.
+var _forests_enabled := true
+var _forest_drain_enabled := true
 var forest_worst_frame_ms := 0.0
 var forest_chunks_built := 0
 
 
-func _queue_forest(root: Node3D, index: int) -> void:
+func _queue_forest(index: int) -> void:
+	if not _forests_enabled:
+		return
 	var density: float = network.BIOME_TREE_DENSITY[network.biome_for_section(index)]
 	var target := int(900.0 * density)
 	if target <= 0:
@@ -1249,8 +1304,10 @@ func _queue_forest(root: Node3D, index: int) -> void:
 	# so a section that unloads and reloads looks identical.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 90000 + index
+	# The section is referred to by index, never by node. A job that held the
+	# node kept a freed instance across frames, and Godot reported "Trying to
+	# assign invalid previously freed instance" for every eviction.
 	_forest_queue.append({
-		"root": root,
 		"index": index,
 		"next": 0,
 		"target": target,
@@ -1264,13 +1321,12 @@ func _drain_forest() -> void:
 	var started := Time.get_ticks_usec()
 	while not _forest_queue.is_empty():
 		var job: Dictionary = _forest_queue[0]
-		var root: Node3D = job["root"]
 		var index: int = int(job["index"])
 		# A section can be evicted while its forest is still waiting.
-		if not is_instance_valid(root) or not _sections.has(index):
+		if not _sections.has(index):
 			_forest_queue.pop_front()
 			continue
-		_build_forest_chunk(job, root, index)
+		_build_forest_chunk(job, _sections[index], index)
 		if int(job["next"]) >= int(job["target"]):
 			_forest_queue.pop_front()
 		if _span_ms(started, Time.get_ticks_usec()) >= FOREST_FRAME_BUDGET_MS:
