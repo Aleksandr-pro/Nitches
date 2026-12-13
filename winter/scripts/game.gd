@@ -53,6 +53,11 @@ func _ready() -> void:
 	add_child(_vehicle)
 	# The road is endless from section 0 in both directions; spawn on it.
 	_vehicle.global_transform = _world.spawn_transform(0, 0)
+	if _smoke_mode:
+		print("[wrs2-smoke] car spawned at y=%.2f (road %.2f), mass=%d, layer=%d mask=%d"
+			% [_vehicle.global_position.y,
+				_world.height_at(_vehicle.global_position),
+				int(_vehicle.mass), _vehicle.collision_layer, _vehicle.collision_mask])
 
 	_smoke_stage = "camera-audio"
 	print("[wrs2-smoke] stage ", _smoke_stage)
@@ -173,9 +178,17 @@ func _make_loop(stream: AudioStream, volume_db: float) -> AudioStreamPlayer:
 # --------------------------------------------------------------------------
 # Frame loop
 # --------------------------------------------------------------------------
+var _spawn_trace := 0
+
+
 func _physics_process(_delta: float) -> void:
 	if _vehicle == null:
 		return
+	if _smoke_mode and _spawn_trace < 4:
+		_spawn_trace += 1
+		print("[wrs2-smoke] spawn trace frame %d: y=%.2f grounded=%d vy=%.2f"
+			% [_spawn_trace, _vehicle.global_position.y,
+				_vehicle.get_grounded_wheel_count(), _vehicle.linear_velocity.y])
 	if not _smoke_mode:
 		_read_input()
 	# Keep the car from falling through the world if physics ever glitches. The
@@ -512,6 +525,32 @@ func _run_smoke() -> void:
 
 	_smoke_stage = "check-ground"
 	print("[wrs2-smoke] stage ", _smoke_stage)
+
+	# Decisive experiment: drop a plain box on the road. It shares nothing with
+	# the car - no wheel model, no custom mass, no physics material - so if this
+	# box lands and the car does not, the vehicle is at fault; if it falls too,
+	# the world is.
+	var spawn := _world.spawn_transform(0, 0)
+	var probe := RigidBody3D.new()
+	probe.mass = 120.0
+	var probe_shape := CollisionShape3D.new()
+	var probe_box := BoxShape3D.new()
+	probe_box.size = Vector3(0.6, 0.6, 0.6)
+	probe_shape.shape = probe_box
+	probe.add_child(probe_shape)
+	add_child(probe)
+	probe.global_position = spawn.origin + Vector3.UP * 2.0
+	for i in 90:
+		await get_tree().physics_frame
+	var probe_y := probe.global_position.y
+	print("[wrs2-smoke] drop test: spawn_y=%.2f probe_landed_y=%.2f (expected ~%.2f)"
+		% [spawn.origin.y, probe_y, spawn.origin.y + 0.3])
+	if probe_y < spawn.origin.y - 3.0:
+		_smoke_failures.append("a plain box falls through the road: world collision is unusable, " \
+			+ "the car is not the problem")
+	probe.queue_free()
+	# The drop test moved everything; put the car back where it belongs.
+	_vehicle.reset_to(spawn)
 	# Does the world have solid ground at all? This runs before anything is
 	# asked of the car, so a failure here is unambiguously the world's fault.
 	var ground_probe := _world.probe_ground()
