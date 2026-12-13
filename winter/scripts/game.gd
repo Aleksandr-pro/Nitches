@@ -473,18 +473,22 @@ func _smoke_ruts() -> void:
 	var biome: int = int(info["biome"])
 	var arc: float = info["s"]
 	var spacing := WRS2RoadNetwork.rut_spacing()
+	if absf(spacing - WRS2Vehicle.TRACK) > 0.01:
+		_smoke_failures.append("the ruts are %.2f m apart, the car's track is %.2f"
+			% [spacing, WRS2Vehicle.TRACK])
 	var expected: float = WRS2RoadNetwork.RUT_DEPTH[biome]
 	if expected < 0.02:
 		_smoke_failures.append("rut check: the spawn biome has %d cm ruts" % int(expected * 100.0))
-	# The groove against the ridge halfway up the lane, not against the centre
-	# line: the middle of the road is between the two lanes and has no ridge.
-	var ridge := half_width * 0.25
+	# The groove against the ridge between the two grooves of the same lane. Not
+	# against the centre line: the middle of the road is between the lanes and
+	# has no ridge, and comparing against it made the first version of this check
+	# pass on a road with no ruts in it.
+	var lane := WRS2RoadNetwork.rut_lane(half_width)
 	var best := 0.0
-	# Typed loop variable: an element of an array literal is a Variant, and the
-	# parse gate rejects arithmetic on it before the six-minute build.
 	for side: float in [-1.0, 1.0]:
-		var here := _world.network.rut_depth(biome, arc, side * spacing * 0.5, half_width)
-		var up := _world.network.rut_depth(biome, arc, side * ridge, half_width)
+		var groove := side * lane + WRS2RoadNetwork.RUT_WHEEL_HALF
+		var here := _world.network.rut_depth(biome, arc, groove, half_width)
+		var up := _world.network.rut_depth(biome, arc, side * lane, half_width)
 		best = maxf(best, up - here)
 	if best < expected * 0.8:
 		_smoke_failures.append(
@@ -495,8 +499,9 @@ func _smoke_ruts() -> void:
 	#    than one on the ridge - if it does not, the collider ignored the ruts
 	#    and the car is standing on a smooth surface the player cannot see.
 	var space := get_world_3d().direct_space_state
-	var hit_low := _ray_height(space, info, half_width, spacing * 0.5)
-	var hit_high := _ray_height(space, info, half_width, ridge)
+	var hit_low := _ray_height(space, info, half_width,
+		lane + WRS2RoadNetwork.RUT_WHEEL_HALF)
+	var hit_high := _ray_height(space, info, half_width, lane)
 	if is_nan(hit_low) or is_nan(hit_high):
 		_smoke_failures.append("rut check: no collider under the road at 5 m")
 	else:
@@ -506,7 +511,11 @@ func _smoke_ruts() -> void:
 				"rut check: the collider is %.1f cm flatter than the visible rut"
 				% ((expected - drop) * 100.0))
 	# 3. Does the world hand the tyres a rut at all?
-	var sample := _world.rut_at(point + Vector3.UP * 0.1)
+	var heading_here: float = info["heading"]
+	var groove_offset := lane + WRS2RoadNetwork.RUT_WHEEL_HALF
+	var groove_point := point + Vector3(
+		cos(heading_here) * groove_offset, 0.1, -sin(heading_here) * groove_offset)
+	var sample := _world.rut_at(groove_point)
 	if sample.is_empty():
 		_smoke_failures.append("rut check: the world reports no rut on the carriageway")
 
@@ -518,7 +527,8 @@ func _smoke_ruts() -> void:
 	# section 0 by the physics test, and a stale hint makes the autopilot chase
 	# the road it thinks it is on.
 	_world.update_streaming(spawn.origin)
-	var lateral := (spawn.basis.x).normalized() * (spacing * 0.5)
+	# Centred in a lane, so its wheels are in that lane's grooves.
+	var lateral := (spawn.basis.x).normalized() * lane
 	_vehicle.global_position = spawn.origin + lateral + Vector3.UP * 0.6
 	_vehicle.linear_velocity = Vector3.ZERO
 	_vehicle.angular_velocity = Vector3.ZERO
@@ -529,7 +539,7 @@ func _smoke_ruts() -> void:
 		# car has to follow the curve by itself (the corners have a 55 m radius,
 		# so a car holding the wheel straight leaves the road in two seconds),
 		# but nothing is steering it towards the rut.
-		_vehicle.set_input(0.75, 0.0, _autopilot_steer(spacing * 0.5), false)
+		_vehicle.set_input(0.75, 0.0, _autopilot_steer(lane), false)
 		await get_tree().physics_frame
 		var now := _world.network.nearest(_vehicle.global_position, section)
 		if not now.is_empty():
@@ -537,7 +547,7 @@ func _smoke_ruts() -> void:
 			var heading_now: float = now["heading"]
 			var normal_now := Vector3(cos(heading_now), 0.0, -sin(heading_now))
 			var sideways := absf((_vehicle.global_position - centre_now).dot(normal_now))
-			worst = maxf(worst, absf(sideways - spacing * 0.5))
+			worst = maxf(worst, absf(sideways - lane))
 	_vehicle.set_input(0.0, 0.0, 0.0, false)
 	var stats := _vehicle.tracking_stats()
 	print("[wrs2-smoke] ruts: groove=%.1f cm collider_drop=%.1f cm steer=%.3f drift=%.2f m"

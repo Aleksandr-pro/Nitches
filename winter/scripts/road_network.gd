@@ -148,11 +148,28 @@ const RUT_WIDTH := 0.34
 const RUT_DRIFT := 0.16
 
 
-## Distance between the two grooves one car runs in. Used by the smoke test to
-## drive into a rut deliberately, and by the validator to fail a build where a
-## car no longer fits its own wheel tracks.
+## Distance between the two grooves one car runs in.
 static func rut_spacing() -> float:
 	return RUT_WHEEL_HALF * 2.0
+
+
+## Where the middle of a lane is, in metres from the centre line. The grooves are
+## either side of THIS, not either side of the centre line - the mistake the
+## first version of the rut test made, and it made the test pass on a road with
+## no ruts in it.
+static func rut_lane(half_width: float) -> float:
+	return half_width * 0.5
+
+
+## The four groove centres across the road, in metres from the centre line:
+## lane, wheel, lane, wheel.
+static func rut_grooves(half_width: float) -> Array[float]:
+	var lane := rut_lane(half_width)
+	var result: Array[float] = [
+		-lane - RUT_WHEEL_HALF, -lane + RUT_WHEEL_HALF,
+		lane - RUT_WHEEL_HALF, lane + RUT_WHEEL_HALF,
+	]
+	return result
 
 
 ## How much lower the surface is than the road's camber line at a lateral
