@@ -558,18 +558,28 @@ func _run_smoke() -> void:
 	probe_shape.shape = probe_box
 	probe.add_child(probe_shape)
 	add_child(probe)
-	probe.global_position = spawn.origin + Vector3.UP * 2.0
+	# 40 m down the road, not above the car: dropping a box onto the roof of a
+	# frictionless-chassis car shoves it sideways and the test then measures the
+	# shove instead of the road.
+	var probe_spot := _world.spawn_transform(0, 4)
+	probe.global_position = probe_spot.origin + Vector3.UP * 2.0
 	for i in 90:
 		await get_tree().physics_frame
 	var probe_y := probe.global_position.y
-	print("[wrs2-smoke] drop test: spawn_y=%.2f probe_landed_y=%.2f (expected ~%.2f)"
-		% [spawn.origin.y, probe_y, spawn.origin.y + 0.3])
-	if probe_y < spawn.origin.y - 3.0:
+	print("[wrs2-smoke] drop test: road_y=%.2f probe_landed_y=%.2f"
+		% [probe_spot.origin.y, probe_y])
+	if probe_y < probe_spot.origin.y - 3.0:
 		_smoke_failures.append("a plain box falls through the road: world collision is unusable, " \
 			+ "the car is not the problem")
 	probe.queue_free()
-	# The drop test moved everything; put the car back where it belongs.
+	# The drop test moved everything; put the car back where it belongs and let
+	# the suspension run. reset_to() zeroes every wheel's normal force, so a
+	# check taken in the same frame reads "0 N and no wheels down" no matter how
+	# healthy the car is. This cost a build: the failure looked exactly like the
+	# fall-through it had just replaced.
 	_vehicle.reset_to(spawn)
+	for i in 45:
+		await get_tree().physics_frame
 	# Does the world have solid ground at all? This runs before anything is
 	# asked of the car, so a failure here is unambiguously the world's fault.
 	var ground_probe := _world.probe_ground()

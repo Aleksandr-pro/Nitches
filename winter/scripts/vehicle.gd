@@ -164,7 +164,7 @@ const _SLICK := preload("res://scripts/slick_material.gd")
 
 var _car_model: WRS2CarModel
 ## Set to 6 at startup: prints the first few wheel rays, then stays silent.
-var _diagnostic_frames := 6
+var _diagnostic_frames := 2
 ## Track width measured from the real model; survives the _ready() rebuild.
 var _measured_track := TRACK
 
@@ -211,7 +211,7 @@ func _build_wheels() -> void:
 
 ## Turns the wheel-ray diagnostic on for a few frames of smoke runs.
 func enable_ray_diagnostics(enabled: bool) -> void:
-	_diagnostic_frames = 6 if enabled else 0
+	_diagnostic_frames = 2 if enabled else 0
 
 
 func set_input(throttle: float, brake: float, steer: float, handbrake: bool) -> void:
