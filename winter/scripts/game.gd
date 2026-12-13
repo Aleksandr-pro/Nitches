@@ -550,9 +550,15 @@ func _run_smoke() -> void:
 	if _smoke_failures.is_empty():
 		print("[wrs2-smoke] PASS ", JSON.stringify(report))
 	else:
+		# Reasons are joined into the verdict itself, because CI collects the
+		# log through annotations and only the first ~900 characters survive.
+		# A short "what failed" summary first, full telemetry second.
+		var summary := ""
+		for reason in _smoke_failures:
+			summary += ("| " if summary != "" else "") + reason
+		print("[wrs2-smoke] FAIL [", summary, "] ", JSON.stringify(report))
 		for reason in _smoke_failures:
 			print("[wrs2-smoke] reason: ", reason)
-		print("[wrs2-smoke] FAIL ", JSON.stringify(report))
 	# The smoke run must not linger: the CI harness is watching the exit code
 	# and the log line, so quit as soon as the verdict is printed.
 	await get_tree().process_frame
