@@ -821,18 +821,6 @@ const LANE_STATIONS: Array[float] = [
 ]
 
 
-## Rate of change of the rut depth across the road, for the analytic normals:
-## a finite difference of the same function the vertices use, so the shading
-## cannot disagree with the shape. Only the rut, not the crown - the crown's
-## slope is added by the caller.
-func _rut_slope(biome: int, offset: float, half_width: float,
-		grooves: PackedFloat32Array) -> float:
-	const STEP := 0.05
-	var plus := network.rut_depth_grooved(biome, offset + STEP, half_width, grooves)
-	var minus := network.rut_depth_grooved(biome, offset - STEP, half_width, grooves)
-	return (plus - minus) / (2.0 * STEP)
-
-
 func _build_road(root: Node3D, index: int) -> void:
 	var points := network.section_points(index)
 	if points.is_empty():
@@ -877,6 +865,12 @@ func _build_road(root: Node3D, index: int) -> void:
 		# building the array per station is most of the road's cost.
 		var grooves := WRS2RoadNetwork.rut_grooves(
 			half_width, network.rut_drift_at(arc))
+		# The profile once per station, then the across-road slope as the slope of
+		# the row we just built. The finite difference this replaces evaluated the
+		# profile two more times per station - eighty extra evaluations per
+		# section - and a normal is a rate of change, so the row already has it.
+		var lifts := PackedFloat32Array()
+		lifts.resize(station_count)
 		for station_index in station_count:
 			var unit: float = LANE_STATIONS[station_index]
 			var offset := unit * half_width
@@ -890,15 +884,26 @@ func _build_road(root: Node3D, index: int) -> void:
 				# The shoulder is the ploughed bank: it has no ruts, and it
 				# stands 30 cm proud of the carriageway.
 				lift = -0.028 * absf(offset) + 0.30
+			lifts[station_index] = lift
 			current[station_index] = centre + normal * offset + Vector3.UP * lift
+			surfaces[station_index] = key
+		for station_index in station_count:
 			# Analytic normal: perpendicular to both the lateral direction and
 			# the road's own tangent, so no normal pass is needed at all.
-			var slope := 0.028 * signf(offset)
-			if station_index != 0 and station_index != station_count - 1:
-				slope += _rut_slope(biome, offset, half_width, grooves)
-			var lateral := normal + Vector3.UP * (slope / maxf(half_width, 0.1))
+			var slope := 0.0
+			if station_index == 0:
+				slope = (lifts[1] - lifts[0]) / maxf(
+					(LANE_STATIONS[1] - LANE_STATIONS[0]) * half_width, 0.1)
+			elif station_index == station_count - 1:
+				slope = (lifts[station_count - 1] - lifts[station_count - 2]) / maxf(
+					(LANE_STATIONS[station_count - 1] - LANE_STATIONS[station_count - 2])
+					* half_width, 0.1)
+			else:
+				slope = (lifts[station_index + 1] - lifts[station_index - 1]) / maxf(
+					(LANE_STATIONS[station_index + 1] - LANE_STATIONS[station_index - 1])
+					* half_width, 0.1)
+			var lateral := normal + Vector3.UP * slope
 			current_normals[station_index] = lateral.cross(forward).normalized()
-			surfaces[station_index] = key
 		if previous.size() > 0:
 			for station_index in station_count - 1:
 				var key: int = previous_surfaces[station_index]
@@ -1141,6 +1146,16 @@ func terrain_height_at(centre: Vector3, heading: float, half_width: float,
 	return centre.y + bank + wall + detail + lip + 1.15
 
 
+## Row vectors of the last visible terrain mesh, indexed [row][station].
+##
+## The collider is built from the same stations a few lines later and must use
+## the same numbers: two calls to terrain_height_at() would be two evaluations of
+## the noise field, and the day they disagree the car stands on a surface that is
+## not the one drawn. Kept as vectors, not heights, because the collider needs
+## x and z as well.
+var _last_terrain_rows: Array = []
+
+
 func _build_terrain(root: Node3D, index: int) -> void:
 	var points := network.section_points(index)
 	if points.is_empty():
@@ -1152,6 +1167,9 @@ func _build_terrain(root: Node3D, index: int) -> void:
 	verts.resize((points.size() - 1) * (stations - 1) * 6)
 	var cursor := 0
 	var previous := PackedVector3Array()
+	# Rows are recorded for the collider pass below - see _last_terrain_rows.
+	var rows: Array = []
+	rows.resize(points.size())
 	for point_index in points.size():
 		var point: Dictionary = points[point_index]
 		var centre: Vector3 = point["pos"]
@@ -1165,6 +1183,7 @@ func _build_terrain(root: Node3D, index: int) -> void:
 			var height := terrain_height_at(centre, heading, half_width, offset)
 			current[station_index] = Vector3(centre.x + normal.x * offset, height,
 				centre.z + normal.z * offset)
+		rows[point_index] = current
 		if previous.size() > 0:
 			for station_index in stations - 1:
 				var a := previous[station_index]
@@ -1179,6 +1198,7 @@ func _build_terrain(root: Node3D, index: int) -> void:
 				verts[cursor + 5] = d
 				cursor += 6
 		previous = current
+	_last_terrain_rows = rows
 	if cursor == 0:
 		return
 	if cursor < verts.size():
@@ -1201,6 +1221,10 @@ func _build_terrain(root: Node3D, index: int) -> void:
 	# shoulder and a little beyond. A hull for the full 380 m strip would triple
 	# the cost for ground nobody drives on. Reach out to 60 m - the outer stations
 	# are what stop a car that leaves the road at 100 km/h.
+	# Exactly a stretch of TERRAIN_STATIONS, in the same order, so each station's
+	# vertex can be taken from the visible row instead of recomputed. -60 and 60
+	# are not in the visible list (it jumps 44 -> 62), and those two are computed;
+	# everything between them is shared.
 	var near_stations: Array[float] = [
 		-60.0, -44.0, -31.0, -21.0, -14.0, -9.0, -5.5, 0.0,
 		5.5, 9.0, 14.0, 21.0, 31.0, 44.0, 60.0,
@@ -1210,6 +1234,13 @@ func _build_terrain(root: Node3D, index: int) -> void:
 	faces.resize((points.size() - 1) * (near_count - 1) * 6)
 	var face_cursor := 0
 	var previous_row := PackedVector3Array()
+	# Row vectors are kept from the visible pass that just ran over the same
+	# stations. Recomputing terrain_height_at here meant evaluating the terrain
+	# noise a second time for every vertex - 61 rows of 15 stations - for numbers
+	# that were in hand a few lines earlier. If the two ever disagree the car
+	# stands on a surface nobody can see, so they must be THE SAME numbers, not
+	# two calls to the same function.
+	var visible_rows := _last_terrain_rows
 	for point_index in points.size():
 		var point: Dictionary = points[point_index]
 		var centre: Vector3 = point["pos"]
@@ -1218,11 +1249,24 @@ func _build_terrain(root: Node3D, index: int) -> void:
 		var normal := Vector3(cos(heading), 0.0, -sin(heading))
 		var row := PackedVector3Array()
 		row.resize(near_count)
-		for station_index in near_count:
-			var offset: float = near_stations[station_index]
-			var height := terrain_height_at(centre, heading, half_width, offset)
-			row[station_index] = Vector3(centre.x + normal.x * offset, height,
-				centre.z + normal.z * offset)
+		if visible_rows.size() == points.size():
+			for station_index in near_count:
+				var offset: float = near_stations[station_index]
+				# The station list above is a subset of TERRAIN_STATIONS in the
+				# same order, so the lookup is by value, once per build.
+				var visible_index: int = TERRAIN_STATIONS.find(offset)
+				if visible_index >= 0:
+					row[station_index] = visible_rows[point_index][visible_index]
+				else:
+					var height := terrain_height_at(centre, heading, half_width, offset)
+					row[station_index] = Vector3(centre.x + normal.x * offset, height,
+						centre.z + normal.z * offset)
+		else:
+			for station_index in near_count:
+				var offset: float = near_stations[station_index]
+				var height := terrain_height_at(centre, heading, half_width, offset)
+				row[station_index] = Vector3(centre.x + normal.x * offset, height,
+					centre.z + normal.z * offset)
 		if previous_row.size() > 0:
 			for station_index in near_count - 1:
 				var a := previous_row[station_index]
