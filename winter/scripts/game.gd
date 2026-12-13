@@ -456,8 +456,16 @@ func _run_smoke() -> void:
 		for step in range(0, points.size(), 7):
 			var point: Dictionary = points[step]
 			var centre: Vector3 = point["pos"]
-			var probe := centre + Vector3(0.9, 0.0, 0.0)
-			surfaces[String(_world.network.surface_at(probe, section))] = true
+			var heading: float = point["heading"]
+			var half_width: float = point["half_width"]
+			var normal := Vector3(cos(heading), 0.0, -sin(heading))
+			# Sample the whole width: the centre and the ruts of one road hold
+			# different surfaces by design, and probing only the centre found
+			# neither slush nor shoulder.
+			var units: Array[float] = [0.0, 0.35, 0.7, 0.98, 1.15, 1.6]
+			for unit in units:
+				var probe := centre + normal * (unit * half_width)
+				surfaces[String(_world.network.surface_at(probe, section))] = true
 	var required_surfaces: Array[String] = ["asphalt", "snow", "slush", "ice"]
 	for required in required_surfaces:
 		if not surfaces.has(required):
@@ -504,6 +512,39 @@ func _run_smoke() -> void:
 
 	_smoke_stage = "check-suspension"
 	print("[wrs2-smoke] stage ", _smoke_stage)
+
+	# Ground-contact diagnostics. When the wheels report no load there are three
+	# possible causes and they look identical from the verdict line: the car is
+	# too high to reach the ground, the collider is missing, or the car fell
+	# through. One downward raycast separates all three.
+	var down_from := _vehicle.global_position + Vector3.UP * 2.0
+	var space := _vehicle.get_world_3d().direct_space_state
+	var ray := PhysicsRayQueryParameters3D.create(down_from, down_from - Vector3.UP * 40.0, 1)
+	var exclude: Array[RID] = [_vehicle.get_rid()]
+	ray.exclude = exclude
+	var hit: Dictionary = space.intersect_ray(ray)
+	var ground_y := -999.0
+	var ground_name := "none"
+	if not hit.is_empty():
+		var hit_position: Vector3 = hit["position"]
+		ground_y = hit_position.y
+		var collider = hit["collider"]
+		if collider is Node:
+			ground_name = String((collider as Node).name)
+	var spawn_section := _world.get_loaded_section_node(_world.get_hint_section())
+	var road_body: StaticBody3D = null
+	if spawn_section != null:
+		road_body = spawn_section.get_node_or_null("RoadBody") as StaticBody3D
+	var road_shape_children := 0
+	if road_body != null:
+		road_shape_children = road_body.get_child_count()
+	print("[wrs2-smoke] ground probe: car_y=%.2f ground_y=%.2f hit=%s road_body_shapes=%d"
+		% [_vehicle.global_position.y, ground_y, ground_name, road_shape_children])
+	if hit.is_empty():
+		_smoke_failures.append("nothing solid under the car: raycast hit nothing")
+	elif road_shape_children == 0:
+		_smoke_failures.append("the loaded section has no road collision shapes")
+
 	# 4. The wheels must actually carry the car.  This is the check that would
 	#    have caught the old force-at-centroid model: there, no wheel ever
 	#    touched anything and every normal force was zero.
