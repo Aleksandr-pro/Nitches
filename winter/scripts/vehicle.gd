@@ -173,6 +173,7 @@ var _diagnostic_wheels := 8
 ## "the engine is not pushing" from "the tyre is not accepting the push".
 var _diagnostic_drive := 6
 var _diagnostic_aero := 6
+var _telemetry_clock := 0.0
 ## Track width measured from the real model; survives the _ready() rebuild.
 var _measured_track := TRACK
 
@@ -690,6 +691,21 @@ func _update_drivetrain(delta: float) -> void:
 	if absf(linear_velocity.length()) < 2.4:
 		target_rpm = maxf(target_rpm, IDLE_RPM + _throttle * 2600.0)
 	_engine_load = lerpf(_engine_load, _throttle, clampf(delta * 9.0, 0.0, 1.0))
+	# Gearbox health once a second. A "stuck in first" symptom has three very
+	# different causes - rpm never rises, the shift logic never runs, or shifts
+	# are rejected - and a single number per second tells them apart.
+	_telemetry_clock += delta
+	if _telemetry_clock >= 1.0:
+		_telemetry_clock = 0.0
+		var total_load := 0.0
+		var grounded := 0
+		for wheel in _wheels:
+			total_load += wheel.normal_force
+			if wheel.grounded:
+				grounded += 1
+		print("[wrs2-diag] box: gear=%d rpm=%.0f speed=%.1f km/h load=%.0fN grounded=%d throttle=%.2f slip=%.2f"
+			% [_gear, _rpm, absf(_speed_mps) * 3.6, total_load, grounded, _throttle,
+				_wheels[0].slip_ratio])
 	_rpm = lerpf(_rpm, target_rpm, clampf(delta * 12.0, 0.0, 1.0))
 
 	_shift_cooldown = maxf(_shift_cooldown - delta, 0.0)
