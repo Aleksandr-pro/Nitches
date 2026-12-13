@@ -362,6 +362,17 @@ func _step_suspension(up: Vector3) -> void:
 	var exclude: Array[RID] = [get_rid()]
 
 	for wheel in _wheels:
+		# Snapshot last frame's suspension state before clearing it: the print
+		# below happens before the ray, and reading the cleared fields would
+		# always report zero.
+		if _diagnostic_wheels > 0 and not wheel.front:
+			_diagnostic_wheels -= 1
+			var label := "rearL" if wheel.left else "rearR"
+			print("[wrs2-diag] wheel %s body_y=%.2f mount=%s last_contact=%s susp=%.3f comp=%.3f force=%.0f grounded=%s"
+				% [label, body_origin.y, str(global_transform * wheel.mount),
+					str(wheel.contact_point), wheel.suspension_length,
+					wheel.compression, wheel.normal_force,
+					"yes" if wheel.grounded else "no"])
 		wheel.grounded = false
 		wheel.normal_force = 0.0
 		wheel.compression = 0.0
@@ -371,13 +382,6 @@ func _step_suspension(up: Vector3) -> void:
 			origin, origin - up * ray_length, 1, exclude)
 		query.hit_from_inside = false
 		var hit: Dictionary = space.intersect_ray(query)
-		if _diagnostic_wheels > 0:
-			_diagnostic_wheels -= 1
-			print("[wrs2-diag] wheel %s%s mount=%s origin=%s suspension=%.2f grounded=%s contact=%s"
-				% ["front" if wheel.front else "rear", "L" if wheel.left else "R",
-					str(wheel.mount.round()), str(origin.round()),
-					ray_length, "yes" if not hit.is_empty() else "no",
-					str(wheel.contact_point.round()) if not hit.is_empty() else "-"])
 		if _diagnostic_frames > 0 and wheel.front and wheel.left:
 			# Same ray, three ways: as issued, without the exclusion list, and
 			# very long. This separates "bad parameters" from "no geometry".

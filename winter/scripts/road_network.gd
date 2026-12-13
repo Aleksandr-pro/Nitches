@@ -186,7 +186,11 @@ func section_points(index: int) -> Array[Dictionary]:
 	var half_width: float = BIOME_HALF_WIDTH[biome]
 	var s0 := float(index) * SECTION_LENGTH
 	var points: Array[Dictionary] = []
-	for step in INTERVALS:
+	# INTERVALS + 1 points: 60 intervals of 10 m need 61 stations. With only 60
+	# the last 10 m of every section had no mesh and no collider, so the car
+	# dropped through a seam once per section - and the seams were invisible in
+	# every diagnostic, because each section looked complete on its own.
+	for step in INTERVALS + 1:
 		var s := s0 + float(step) * POINT_SPACING
 		points.append({
 			"pos": Vector3(pos.x, height_at_s(s), pos.z),
