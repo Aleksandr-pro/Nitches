@@ -96,6 +96,13 @@ func build() -> void:
 	_hint_section = 0
 	for index in range(-LOAD_BEHIND, LOAD_AHEAD + 1):
 		_ensure_section(index)
+	# Warm the caches ONCE, here, where a few hundred milliseconds are free. The
+	# first forest section costs 30-50 ms and the first ice section 33 ms: that is
+	# shader compilation and texture upload, not geometry, and it happens exactly
+	# once per session. Left alone it lands in the middle of streaming, where it
+	# ruins the section budget and looks like a streaming problem. Build one
+	# section of every biome up front, then throw the extra ones away.
+	_warm_build_caches()
 	var elapsed := Time.get_ticks_msec() - t0
 	print("[wrs2] world ready: %d sections in %d ms, road network endless from section %d"
 		% [_sections.size(), elapsed, -LOAD_BEHIND])
@@ -104,6 +111,30 @@ func build() -> void:
 # --------------------------------------------------------------------------
 # Streaming
 # --------------------------------------------------------------------------
+## Builds one section of every biome up front and discards it again.
+##
+## Everything expensive that is NOT geometry - shader compilation, texture
+## upload, the first mesh of a new material - is paid by the first section that
+## uses a given material. Loading is allowed to take a second; driving is not
+## allowed to take 40 ms in one frame.
+func _warm_build_caches() -> void:
+	var seen: Dictionary = {}
+	for probe in range(0, 40):
+		var biome := network.biome_for_section(probe)
+		if seen.has(biome):
+			continue
+		seen[biome] = true
+		var warm_root := Node3D.new()
+		_build_road_collision(warm_root, probe)
+		_build_road(warm_root, probe)
+		_build_terrain(warm_root, probe)
+		_build_props(warm_root, probe)
+		warm_root.queue_free()
+		if seen.size() >= 5:
+			break
+	print("[wrs2] warmed %d biome materials before the first frame" % seen.size())
+
+
 ## Called once per frame by the game layer with the car's position.
 func update_streaming(car_position: Vector3) -> void:
 	var section := network.section_for_position(car_position, _hint_section)
