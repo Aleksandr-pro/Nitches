@@ -485,11 +485,19 @@ func _smoke_ruts() -> void:
 	# pass on a road with no ruts in it.
 	var lane := WRS2RoadNetwork.rut_lane(half_width)
 	var best := 0.0
+	# The groove wanders up to 16 cm either way, so its exact centre at this arc
+	# length is not where the layout puts it on average. Scan the lane and take
+	# the deepest point: asking for the depth at a fixed offset measured the
+	# shoulder of the groove whenever the wander was against it.
 	for side: float in [-1.0, 1.0]:
-		var groove := side * lane + WRS2RoadNetwork.RUT_WHEEL_HALF
-		var here := _world.network.rut_depth(biome, arc, groove, half_width)
-		var up := _world.network.rut_depth(biome, arc, side * lane, half_width)
-		best = maxf(best, up - here)
+		var deepest := 0.0
+		var step := -1.0
+		while step <= 1.0:
+			deepest = maxf(deepest, _world.network.rut_depth(biome, arc,
+				side * lane + step, half_width))
+			step += 0.01
+		var ridge := _world.network.rut_depth(biome, arc, side * lane, half_width)
+		best = maxf(best, deepest - ridge)
 	if best < expected * 0.8:
 		_smoke_failures.append(
 			"rut check: the groove is only %.1f cm below the lane ridge, expected %.1f"
@@ -498,10 +506,12 @@ func _smoke_ruts() -> void:
 	# 2. The collider. A ray straight down inside the groove has to land lower
 	#    than one on the ridge - if it does not, the collider ignored the ruts
 	#    and the car is standing on a smooth surface the player cannot see.
+	#    The stations the collision mesh actually has are what can be measured;
+	#    the grooves are laid out on them, so this is the real geometry and not a
+	#    sample between two triangles.
 	var space := get_world_3d().direct_space_state
-	var hit_low := _ray_height(space, info, half_width,
-		lane + WRS2RoadNetwork.RUT_WHEEL_HALF)
-	var hit_high := _ray_height(space, info, half_width, lane)
+	var hit_low := _ray_height(space, info, half_width, 0, spacing * 0.5)
+	var hit_high := _ray_height(space, info, half_width, 1, lane)
 	if is_nan(hit_low) or is_nan(hit_high):
 		_smoke_failures.append("rut check: no collider under the road at 5 m")
 	else:
@@ -512,9 +522,10 @@ func _smoke_ruts() -> void:
 				% ((expected - drop) * 100.0))
 	# 3. Does the world hand the tyres a rut at all?
 	var heading_here: float = info["heading"]
-	var groove_offset := lane + WRS2RoadNetwork.RUT_WHEEL_HALF
+	# The collider's station, not the layout's average: see the note above.
 	var groove_point := point + Vector3(
-		cos(heading_here) * groove_offset, 0.1, -sin(heading_here) * groove_offset)
+		cos(heading_here) * (half_width * 0.5), 0.1,
+		-sin(heading_here) * (half_width * 0.5))
 	var sample := _world.rut_at(groove_point)
 	if sample.is_empty():
 		_smoke_failures.append("rut check: the world reports no rut on the carriageway")
@@ -561,13 +572,17 @@ func _smoke_ruts() -> void:
 		_smoke_failures.append("the car left the rut by %.1f m with no steering input" % worst)
 
 
-## Height of the road collider straight below a point `offset` from the centre.
+## Height of the road collider straight below the point at `offset` metres to the
+## side of the centre line, on one of the collider's own across-road stations:
+## `half_width` times the station, nudged 4 cm along the road so the ray lands in
+## a face rather than exactly on the shared edge of four triangles.
 func _ray_height(space: PhysicsDirectSpaceState3D, info: Dictionary,
-		half_width: float, offset: float) -> float:
+		half_width: float, along: float, offset: float) -> float:
 	var centre: Vector3 = info["pos"]
 	var heading: float = info["heading"]
 	var normal := Vector3(cos(heading), 0.0, -sin(heading))
-	var at := centre + normal * offset
+	var forward := Vector3(sin(heading), 0.0, cos(heading))
+	var at := centre + normal * offset + forward * along
 	var query := PhysicsRayQueryParameters3D.create(
 		at + Vector3.UP * 5.0, at - Vector3.UP * 5.0, 1)
 	var hit := space.intersect_ray(query)
