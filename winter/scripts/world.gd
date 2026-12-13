@@ -460,12 +460,21 @@ func _build_road_collision(root: Node3D, index: int) -> void:
 				centre.z + normal.z * offset))
 		if not previous.is_empty():
 			for station_index in current.size() - 1:
-				st.add_vertex(previous[station_index])
-				st.add_vertex(current[station_index])
-				st.add_vertex(previous[station_index + 1])
-				st.add_vertex(previous[station_index + 1])
-				st.add_vertex(current[station_index])
-				st.add_vertex(current[station_index + 1])
+				# Winding copied verbatim from the road ribbon, which is the only
+				# ordering that has ever been verified in a build. The first
+				# attempt here used (prev[i], cur[i], prev[i+1]) and every
+				# triangle faced DOWN: the car fell straight through the road
+				# while the collider itself looked perfectly healthy.
+				var a: Vector3 = previous[station_index]
+				var b: Vector3 = previous[station_index + 1]
+				var c: Vector3 = current[station_index]
+				var d: Vector3 = current[station_index + 1]
+				st.add_vertex(a)
+				st.add_vertex(b)
+				st.add_vertex(c)
+				st.add_vertex(b)
+				st.add_vertex(d)
+				st.add_vertex(c)
 		previous = current
 	var mesh := st.commit()
 	if mesh == null:
@@ -475,7 +484,12 @@ func _build_road_collision(root: Node3D, index: int) -> void:
 	body.collision_layer = 1
 	body.collision_mask = 0
 	var shape := CollisionShape3D.new()
-	shape.shape = mesh.create_trimesh_shape()
+	var trimesh := mesh.create_trimesh_shape()
+	# Both faces count. A single-sided hull drops the car through the world the
+	# moment it touches a steep bank from below, and the failure looks like a
+	# broken collider rather than a winding problem.
+	trimesh.backface_collision = true
+	shape.shape = trimesh
 	body.add_child(shape)
 	root.add_child(body)
 
@@ -642,17 +656,23 @@ func _build_terrain(root: Node3D, index: int) -> void:
 					centre.z + normal.z * offset))
 		if not previous_row.is_empty():
 			for station_index in row.size() - 1:
-				hull.add_vertex(previous_row[station_index])
-				hull.add_vertex(row[station_index])
-				hull.add_vertex(previous_row[station_index + 1])
-				hull.add_vertex(previous_row[station_index + 1])
-				hull.add_vertex(row[station_index])
-				hull.add_vertex(row[station_index + 1])
+				var a: Vector3 = previous_row[station_index]
+				var b: Vector3 = previous_row[station_index + 1]
+				var c: Vector3 = row[station_index]
+				var d: Vector3 = row[station_index + 1]
+				hull.add_vertex(a)
+				hull.add_vertex(b)
+				hull.add_vertex(c)
+				hull.add_vertex(b)
+				hull.add_vertex(d)
+				hull.add_vertex(c)
 		previous_row = row
 	var hull_mesh := hull.commit()
 	if hull_mesh != null:
 		var shape := CollisionShape3D.new()
-		shape.shape = hull_mesh.create_trimesh_shape()
+		var terrain_mesh := hull_mesh.create_trimesh_shape()
+		terrain_mesh.backface_collision = true
+		shape.shape = terrain_mesh
 		body.add_child(shape)
 	root.add_child(body)
 

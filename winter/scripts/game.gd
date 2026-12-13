@@ -540,6 +540,23 @@ func _run_smoke() -> void:
 		road_shape_children = road_body.get_child_count()
 	print("[wrs2-smoke] ground probe: car_y=%.2f ground_y=%.2f hit=%s road_body_shapes=%d"
 		% [_vehicle.global_position.y, ground_y, ground_name, road_shape_children])
+	# Geometry of the collider itself: type, face count and the Y range it
+	# actually occupies. If the car is at -33 m and this says the hull sits at
+	# 0 m, the hull is fine and the car teleported; if it says -60 m, the hull is
+	# being built in the wrong place.
+	if road_body != null:
+		var first_shape := road_body.get_child(0) as CollisionShape3D
+		if first_shape != null and first_shape.shape is ConcavePolygonShape3D:
+			var concave := first_shape.shape as ConcavePolygonShape3D
+			var faces := concave.get_faces()
+			var min_y := INF
+			var max_y := -INF
+			for point_index in range(0, faces.size(), 3):
+				var vertex: Vector3 = faces[point_index]
+				min_y = minf(min_y, vertex.y)
+				max_y = maxf(max_y, vertex.y)
+			print("[wrs2-smoke] collider: faces=%d y=%.2f..%.2f spawn_y=%.2f"
+				% [faces.size() / 3, min_y, max_y, _vehicle.global_position.y])
 	if hit.is_empty():
 		_smoke_failures.append("nothing solid under the car: raycast hit nothing")
 	elif road_shape_children == 0:
