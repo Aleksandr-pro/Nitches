@@ -337,7 +337,14 @@ func get_streaming_stats() -> Dictionary:
 
 ## What the game layer and the smoke test ask about.
 func surface_at(world_position: Vector3) -> String:
-	return network.surface_at(world_position, _hint_section)
+	# Resolve against the road, not against a cached hint: the hint is advanced by
+	# streaming, which runs in _process, while wheels probe surfaces in
+	# _physics_process. On the first frames the hint is still stale and a car
+	# sitting on the spawn point gets the surface of a section hundreds of metres
+	# away - which is how a snow road reported ice, mu 0.24, and the car could
+	# not move at all.
+	var section := network.section_for_position(world_position, _hint_section)
+	return network.surface_at(world_position, section)
 
 
 func height_at(world_position: Vector3) -> float:
