@@ -79,6 +79,9 @@ var _worst_phase_split := ""
 var _road_costs: Array[float] = []
 var _terrain_costs: Array[float] = []
 var _prop_costs: Array[float] = []
+## Handing the built section to the renderer. Everything else was timed and this
+## was not, which is where three unexplained milliseconds of every section were.
+var _attach_costs: Array[float] = []
 var peak_loaded := 0
 
 var _rng_terrain := FastNoiseLite.new()
@@ -229,16 +232,21 @@ func _ensure_section(index: int) -> void:
 	marks.append(Time.get_ticks_msec())
 	_build_props(root, index)
 	marks.append(Time.get_ticks_msec())
+	# Entering the tree is not free: the meshes of the section are handed to the
+	# renderer here, and that cost used to land outside every phase. The phases
+	# summed to 9 ms while the section was billed at 12.
 	add_child(root)
+	marks.append(Time.get_ticks_msec())
 	_sections[index] = root
 	sections_built += 1
 	# Per-phase timings. The budget is 4 ms and the median is what has to come down,
 	# so the phases have to be attributable for the sections that are actually
 	# slow, not only for the first few by index.
-	var total: int = int(marks[4]) - int(marks[0])
-	var split := "roadcol=%d road=%d terrain=%d props=%d" % [
+	var total: int = int(marks[5]) - int(marks[0])
+	var split := "roadcol=%d road=%d terrain=%d props=%d attach=%d" % [
 		int(marks[1]) - int(marks[0]), int(marks[2]) - int(marks[1]),
-		int(marks[3]) - int(marks[2]), int(marks[4]) - int(marks[3])]
+		int(marks[3]) - int(marks[2]), int(marks[4]) - int(marks[3]),
+		int(marks[5]) - int(marks[4])]
 	_last_split = split
 	if total >= 6:
 		print("[wrs2] slow section %d: %s total=%d ms biome=%d trees=%d"
@@ -265,6 +273,7 @@ func _ensure_section(index: int) -> void:
 		_road_costs.append(float(int(marks[2]) - int(marks[1])))
 		_terrain_costs.append(float(int(marks[3]) - int(marks[2])))
 		_prop_costs.append(float(int(marks[4]) - int(marks[3])))
+		_attach_costs.append(float(int(marks[5]) - int(marks[4])))
 	if _last_build_cost > SECTION_BUDGET_MS:
 		print("[wrs2] section %d took %.1f ms (budget %.1f)"
 			% [index, _last_build_cost, SECTION_BUDGET_MS])
@@ -480,8 +489,10 @@ func get_streaming_stats() -> Dictionary:
 		"cost_source": "drive" if using_drive else "all",
 		"last_phases": _last_phase_split,
 		"worst_phases": _worst_phase_split,
-		"phase_median": [ _median(_road_costs), _median(_terrain_costs), _median(_prop_costs) ],
-		"phase_p95": [ _p95(_road_costs), _p95(_terrain_costs), _p95(_prop_costs) ],
+		"phase_median": [ _median(_road_costs), _median(_terrain_costs),
+			_median(_prop_costs), _median(_attach_costs) ],
+		"phase_p95": [ _p95(_road_costs), _p95(_terrain_costs),
+			_p95(_prop_costs), _p95(_attach_costs) ],
 		"budget_ms": SECTION_BUDGET_MS,
 	}
 
