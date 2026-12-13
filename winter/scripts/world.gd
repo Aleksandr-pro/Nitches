@@ -1151,6 +1151,9 @@ func _add_trees(root: Node3D, index: int) -> void:
 	var density: float = network.BIOME_TREE_DENSITY[biome]
 	if density <= 0.001:
 		return
+	var target := int(900.0 * density)
+	if target <= 0:
+		return
 	var points := network.section_points(index)
 	if points.is_empty():
 		return
@@ -1158,17 +1161,24 @@ func _add_trees(root: Node3D, index: int) -> void:
 	# so a section that unloads and reloads looks identical.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 90000 + index
-	var target := int(900.0 * density)
-	# No rejection loop. The old one drew a random point already on the grid and
-	# retried up to twelve times per tree; acceptance depended on the biome, so
-	# the cost was not proportional to the tree count and 900 trees cost 6 ms of
-	# pure loop overhead. Sampling along the section and across the verge directly
-	# gives the same distribution with exactly one pass.
-	var plain: Array = []
-	var colours: Array = []
+	# No rejection loop: the old one drew a random point already on the grid and
+	# retried up to twelve times per tree, and acceptance depended on the biome,
+	# so cost was not proportional to the tree count. Sampling along the section
+	# and across the verge directly gives the same distribution in one pass.
+	#
+	# No untyped Array either. `plain.append()` twelve times per tree boxes every
+	# float into a Variant and grows the array as it goes - the same mistake that
+	# made SurfaceTool cost 5 ms on the road. Pre-sized packed arrays indexed by
+	# cursor cost nothing per write.
+	var buffer := PackedFloat32Array()
+	buffer.resize(target * 12)
+	var colors := PackedColorArray()
+	colors.resize(target)
+	var last := float(points.size() - 1)
+	var cursor := 0
 	for i in target:
 		var roll := rng.randf()
-		var along := fposmod(roll * 13.37 + rng.randf() * 0.9, 1.0) * float(points.size() - 1)
+		var along := fposmod(roll * 13.37 + rng.randf() * 0.9, 1.0) * last
 		var low := int(floor(along))
 		var high := mini(low + 1, points.size() - 1)
 		var t := along - float(low)
@@ -1178,8 +1188,7 @@ func _add_trees(root: Node3D, index: int) -> void:
 		var half_width: float = float(point_a["half_width"])
 		var heading: float = float(point_a["heading"])
 		# Interpolate along the ten-metre grid so trees do not sit in rows.
-		var centre_b: Vector3 = point_b["pos"]
-		centre = centre.lerp(centre_b, t)
+		centre = centre.lerp(point_b["pos"] as Vector3, t)
 		var normal := Vector3(cos(heading), 0.0, -sin(heading))
 		var side := -1.0 if rng.randf() < 0.5 else 1.0
 		var u := rng.randf()
@@ -1189,38 +1198,34 @@ func _add_trees(root: Node3D, index: int) -> void:
 		var spot := centre + normal * offset
 		var scale_factor := 0.55 + 0.90 * fposmod(roll * 7.13, 1.0)
 		var yaw := fposmod(roll * 31.7, 1.0) * TAU
-		var height := ground + 5.8 * scale_factor
 		var y_scale := scale_factor * (0.9 + 0.3 * fposmod(roll * 17.3, 1.0))
 		var cr := cos(yaw) * scale_factor
 		var sr := sin(yaw) * scale_factor
-		plain.append(cr)
-		plain.append(0.0)
-		plain.append(-sr)
-		plain.append(spot.x)
-		plain.append(0.0)
-		plain.append(y_scale)
-		plain.append(0.0)
-		plain.append(height)
-		plain.append(sr)
-		plain.append(0.0)
-		plain.append(cr)
-		plain.append(spot.z)
-		colours.append(Color(
+		# Identity-ish basis: three rows of three, each followed by its origin.
+		buffer[cursor] = cr
+		buffer[cursor + 1] = 0.0
+		buffer[cursor + 2] = -sr
+		buffer[cursor + 3] = spot.x
+		buffer[cursor + 4] = 0.0
+		buffer[cursor + 5] = y_scale
+		buffer[cursor + 6] = 0.0
+		buffer[cursor + 7] = ground + 5.8 * scale_factor
+		buffer[cursor + 8] = sr
+		buffer[cursor + 9] = 0.0
+		buffer[cursor + 10] = cr
+		buffer[cursor + 11] = spot.z
+		cursor += 12
+		colors[i] = Color(
 			0.82 + 0.18 * fposmod(roll * 3.31, 1.0),
 			0.82 + 0.18 * fposmod(roll * 5.77, 1.0),
-			0.82 + 0.18 * fposmod(roll * 11.3, 1.0)))
-	var written := target
-	if written == 0:
-		# Nothing to place: a forest in the lake biome, for instance.
-		return
-	var buffer := PackedFloat32Array(plain)
+			0.82 + 0.18 * fposmod(roll * 11.3, 1.0))
 	var multimesh := MultiMesh.new()
 	multimesh.transform_format = MultiMesh.TRANSFORM_3D
 	multimesh.mesh = _conifer_mesh
-	multimesh.instance_count = written
+	multimesh.instance_count = target
 	multimesh.use_colors = true
 	multimesh.buffer = buffer
-	multimesh.color_array = PackedColorArray(colours)
+	multimesh.color_array = colors
 	var instance := MultiMeshInstance3D.new()
 	instance.name = "Trees"
 	instance.multimesh = multimesh
@@ -1228,8 +1233,6 @@ func _add_trees(root: Node3D, index: int) -> void:
 	root.add_child(instance)
 
 
-## The conifer material, built once. A StandardMaterial3D per section forces the
-## shader to compile again for every section that streams in.
 func _needle_material() -> StandardMaterial3D:
 	if _needle_material_cache != null:
 		return _needle_material_cache
