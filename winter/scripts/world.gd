@@ -804,6 +804,144 @@ func _build_terrain(root: Node3D, index: int) -> void:
 	var points := network.section_points(index)
 	if points.is_empty():
 		return
+	var stations := TERRAIN_STATIONS.size()
+	# Raw arrays, like the road: SurfaceTool was 5 ms of a 4 ms budget here, and
+	# the identical rewrite took the road from 50 ms to 1.
+	var verts := PackedVector3Array()
+	verts.resize((points.size() - 1) * (stations - 1) * 6)
+	var cursor := 0
+	var previous := PackedVector3Array()
+	for point_index in points.size():
+		var point: Dictionary = points[point_index]
+		var centre: Vector3 = point["pos"]
+		var heading: float = point["heading"]
+		var half_width: float = point["half_width"]
+		var normal := Vector3(cos(heading), 0.0, -sin(heading))
+		var current := PackedVector3Array()
+		current.resize(stations)
+		for station_index in stations:
+			var offset: float = TERRAIN_STATIONS[station_index]
+			var height := terrain_height_at(centre, heading, half_width, offset)
+			current[station_index] = Vector3(centre.x + normal.x * offset, height,
+				centre.z + normal.z * offset)
+		if previous.size() > 0:
+			for station_index in stations - 1:
+				var a := previous[station_index]
+				var b := previous[station_index + 1]
+				var c := current[station_index]
+				var d := current[station_index + 1]
+				verts[cursor] = a
+				verts[cursor + 1] = c
+				verts[cursor + 2] = b
+				verts[cursor + 3] = b
+				verts[cursor + 4] = c
+				verts[cursor + 5] = d
+				cursor += 6
+		previous = current
+	if cursor == 0:
+		return
+	if cursor < verts.size():
+		verts.resize(cursor)
+	# Normals are computed by the mesh importer from the one array; the terrain is
+	# snow, and its shape reads through shading far more than through texture.
+	var arrays: Array = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	mesh.surface_set_material(0, _pbr("snow_albedo.png", "snow_normal.png",
+		"snow_rough.png", 0.035))
+	var instance := MeshInstance3D.new()
+	instance.name = "Terrain"
+	instance.mesh = mesh
+	root.add_child(instance)
+
+	# Collision from the same vertices, but only where the car can reach: the
+	# shoulder and a little beyond. A hull for the full 380 m strip would triple
+	# the cost for ground nobody drives on. Reach out to 60 m - the outer stations
+	# are what stop a car that leaves the road at 100 km/h.
+	var near_stations: Array[float] = [
+		-60.0, -44.0, -31.0, -21.0, -14.0, -9.0, -5.5, 0.0,
+		5.5, 9.0, 14.0, 21.0, 31.0, 44.0, 60.0,
+	]
+	var near_count := near_stations.size()
+	var faces := PackedVector3Array()
+	faces.resize((points.size() - 1) * (near_count - 1) * 6)
+	var face_cursor := 0
+	var previous_row := PackedVector3Array()
+	for point_index in points.size():
+		var point: Dictionary = points[point_index]
+		var centre: Vector3 = point["pos"]
+		var heading: float = point["heading"]
+		var half_width: float = point["half_width"]
+		var normal := Vector3(cos(heading), 0.0, -sin(heading))
+		var row := PackedVector3Array()
+		row.resize(near_count)
+		for station_index in near_count:
+			var offset: float = near_stations[station_index]
+			var height := terrain_height_at(centre, heading, half_width, offset)
+			row[station_index] = Vector3(centre.x + normal.x * offset, height,
+				centre.z + normal.z * offset)
+		if previous_row.size() > 0:
+			for station_index in near_count - 1:
+				var a := previous_row[station_index]
+				var b := previous_row[station_index + 1]
+				var c := row[station_index]
+				var d := row[station_index + 1]
+				faces[face_cursor] = a
+				faces[face_cursor + 1] = c
+				faces[face_cursor + 2] = b
+				faces[face_cursor + 3] = b
+				faces[face_cursor + 4] = c
+				faces[face_cursor + 5] = d
+				face_cursor += 6
+		previous_row = row
+	if face_cursor == 0:
+		return
+	if face_cursor < faces.size():
+		faces.resize(face_cursor)
+	var shape := ConcavePolygonShape3D.new()
+	shape.set_faces(faces)
+	shape.backface_collision = true
+	var body := StaticBody3D.new()
+	body.name = "TerrainBody"
+	body.collision_layer = 1
+	body.collision_mask = 0
+	var collision_shape := CollisionShape3D.new()
+	collision_shape.shape = shape
+	body.add_child(collision_shape)
+	root.add_child(body)
+
+
+## Terrain height at a lateral offset from the road centre.
+##
+## Terrain is a function of lateral distance alone, with a smoothstep bank, a
+## distant wall, noise for micro relief and a plough lip at the shoulder. It is
+## deliberately a pure function so the tree scatter can place trunks exactly on
+## the ground the terrain mesh draws - a tree floating 30 cm above the snow is
+## the most obvious tell that scenery was placed by hand.
+func terrain_height_at(centre: Vector3, heading: float, half_width: float,
+		offset: float) -> float:
+	var normal := Vector3(cos(heading), 0.0, -sin(heading))
+	var distance := absf(offset)
+	var bank_start := half_width + SHOULDER_WIDTH
+	if distance <= bank_start:
+		# Under the carriageway: sunk below the ribbon, which has its own
+		# collider. This is what stops the terrain pushing through the tarmac.
+		return centre.y - 1.15
+	var bank := smoothstep(bank_start, bank_start + 55.0, distance) * 30.0
+	var wall := smoothstep(70.0, 185.0, distance) * 95.0
+	var sample := centre + normal * offset
+	var detail := _rng_terrain.get_noise_2d(sample.x, sample.z) * 4.5
+	detail *= smoothstep(bank_start + 1.0, bank_start + 22.0, distance)
+	var lip := 0.55 * (1.0 - smoothstep(bank_start, bank_start + 8.0, distance))
+	return centre.y + bank + wall + detail + lip + 1.15
+
+
+func _build_terrain(root: Node3D, index: int) -> void:
+	var points := network.section_points(index)
+	if points.is_empty():
+		return
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var previous: Array[Vector3] = []
