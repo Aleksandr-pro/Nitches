@@ -227,6 +227,23 @@ jobs:
           mkdir -p "$RUNNER_TEMP/wrs2-logs"
           # The editor import pass has its own budget: if it overruns we want a
           # distinct exit code and a visible marker instead of a silent 124.
+          # Parse every script on its own BEFORE the six-minute build. A single
+          # typo used to cost a full import cycle and the log annotations hid the
+          # line number; --check-only prints "file.gd:LINE - Parse Error" directly.
+          echo "[wrs2] stage parse-check"
+          parse_fail=0
+          while IFS= read -r script; do
+            if ! "$GODOT_BIN" --headless --path "$PROJECT_PATH" \
+                --check-only --script "$script" > "$RUNNER_TEMP/parse.log" 2>&1; then
+              echo "::error title=WRS-2 parse::$(grep -m1 -E 'Parse Error|SCRIPT ERROR' "$RUNNER_TEMP/parse.log" | cut -c1-400) in ${script}"
+              parse_fail=1
+            fi
+          done < <(cd "$PROJECT_PATH" && find scripts -name '*.gd' | sed "s|^|res://|")
+          if [ "$parse_fail" -ne 0 ]; then
+            echo "[wrs2] stage parse-failed"
+            exit 1
+          fi
+          echo "[wrs2] stage parse-ok"
           echo "[wrs2] stage import"
           timeout 420 "$GODOT_BIN" --headless --path "$PROJECT_PATH" --import --quit \
             2>&1 | tee "$RUNNER_TEMP/wrs2-logs/import.log"
