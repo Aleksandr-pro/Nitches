@@ -55,11 +55,17 @@ const WHEEL_INERTIA := 1.45            # kg m^2, tyre + rim + hub
 ## while a car spawned 1.2 m up needs 1.535 m. The car now rides at 0.615 m
 ## above the road, which is right for an R8 (1.25 m tall, ~12 cm of clearance).
 const SUSPENSION_REST := 0.36
-const REST_COMPRESSION := 0.08
+## Static compression of 0.16 m, not 0.08. The spring is a stiff formula and a
+## small offset, so a modest compression error turns into a huge force: with 0.08
+## one wheel reached 16 kN, which is the weight of the entire car on a single
+## corner. A softer spring means the same height error is a much smaller force.
+const REST_COMPRESSION := 0.16
 const SPRING_STIFFNESS := MASS_KG * 9.81 / 4.0 / REST_COMPRESSION
-## Damping ratio 0.55 of critical: firm enough to stop the body bouncing after
-## a crest, soft enough that the car still takes a set and rolls.
-const DAMPING_RATIO := 0.55
+## Damping ratio 0.9 of critical. With 0.55 the body settled into a slow bounce
+## on its springs, and the normal force stayed at several times the static load
+## long after the car had touched down - which on ice reads as "no traction",
+## because the tyres spend the whole time at the wrong load.
+const DAMPING_RATIO := 0.9
 const SUSPENSION_DAMPING := DAMPING_RATIO * 2.0 * sqrt(SPRING_STIFFNESS * MASS_KG / 4.0)
 ## How far the wheel can droop below the static position before it leaves the
 ## ground entirely.  Without this the raycast length is the only limit and the

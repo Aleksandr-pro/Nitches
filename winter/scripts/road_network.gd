@@ -43,8 +43,9 @@ const BIOME_PATTERN: Array[int] = [0, 0, 1, 1, 2, 2, 0, 3, 1, 4, 4, 2, 3]
 
 ## Height of the body origin above the road when the car rests on its springs.
 ## Must match the suspension constants in vehicle.gd (REST - REST_COMPRESSION +
-## WHEEL_RADIUS = 0.36 - 0.08 + 0.335).
-const RESTING_HEIGHT := 0.615
+## WHEEL_RADIUS = 0.36 - 0.16 + 0.335). The smoke test compares the two, so a
+## change in one file that is not mirrored here fails the build immediately.
+const RESTING_HEIGHT := 0.535
 
 const BIOME_NAMES: Array[String] = ["forest", "pass", "fields", "lake", "village"]
 ## Half width of the driving surface per biome, in metres. A pass is narrower
