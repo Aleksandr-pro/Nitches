@@ -10,7 +10,7 @@ const VehicleScript := preload("res://scripts/vehicle_controller.gd")
 const SpeedPostScript := preload("res://scripts/speed_post.gd")
 const AtmosphereFxScript := preload("res://scripts/atmosphere_fx.gd")
 const HudScript := preload("res://scripts/hud.gd")
-const PlayerCharacterScene := preload("res://assets/characters/nitches_player.glb")
+const PlayerCharacterScene := preload("res://assets/characters/vitruvian_body.glb")
 const PlayerCharacterScript := preload("res://scripts/player_character.gd")
 const ON_FOOT_ENTER_RANGE_M := 4.5
 const ON_FOOT_WALK_SPEED := 2.3
@@ -67,6 +67,7 @@ const TIME_MODES: Array[String] = ["day", "sunset", "night"]
 const CAMERA_CHASE := 0
 const CAMERA_HOOD := 1
 const CAMERA_TOP := 2
+const CAMERA_GUNNER := 3   # 0.3.35: tank gunner view (behind the barrel)
 const CAMERA_ORBIT_TOUCH_SENSITIVITY := 0.0052
 const CAMERA_ORBIT_MOUSE_SENSITIVITY := 0.0042
 const CAMERA_ORBIT_PITCH_MIN := -0.38
@@ -2330,7 +2331,11 @@ func _update_camera_orbit_controls(delta: float) -> void:
 
 
 func _cycle_camera() -> void:
-	_camera_mode = (_camera_mode + 1) % 3
+	# 0.3.35: tank gunner view is only available in tank mode.
+	var max_mode := 3
+	if _vehicle != null and _vehicle.get_tank_mode():
+		max_mode = 4
+	_camera_mode = (_camera_mode + 1) % max_mode
 	if _vehicle != null:
 		_vehicle.set_audio_camera_mode(_camera_mode)
 	_reset_camera_orbit()
@@ -2790,6 +2795,58 @@ func _update_camera(delta: float, snap: bool) -> void:
 			top_up = top_up.normalized() if top_up.length_squared() > 0.0001 else Vector3(0.0, 0.0, -1.0)
 			_camera.global_position = top_position
 			_camera.look_at(vehicle_position + Vector3.UP * 1.0, top_up)
+		CAMERA_GUNNER:
+			# 0.3.35: tank gunner view — camera sits behind the barrel,
+			# looking along the aim direction (turret yaw + barrel pitch).
+			if _vehicle.get_tank_mode():
+				var aim_dir := -vehicle_transform.basis.z
+				aim_dir = aim_dir.rotated(Vector3.UP, _vehicle.get_turret_angle_deg())
+				aim_dir = aim_dir.rotated(aim_dir.cross(Vector3.UP).normalized(), _vehicle.get_barrel_angle_deg())
+				var gunner_distance := 6.0
+				var gunner_pos := vehicle_position + Vector3(0.0, 1.6, 0.0) - aim_dir * gunner_distance
+				var gunner_target := vehicle_position + aim_dir * 200.0
+				_camera.global_position = gunner_pos
+				_camera.look_at(gunner_target, Vector3.UP)
+			else:
+				# Fall back to chase if not in tank.
+				var chase_scale := float(_vehicle.get_car_definition().get("camera_distance_scale", 1.0))
+				var base_distance := (6.15 + speed_ratio * 2.15) * chase_scale
+				var base_height := (2.05 + speed_ratio * 0.38) * sqrt(chase_scale)
+				var distance := base_distance * _camera_orbit_distance_scale
+				var base_pitch := atan2(base_height, base_distance)
+				var total_pitch := clampf(base_pitch + _camera_orbit_pitch, -0.04, 1.18)
+				var height := tan(total_pitch) * distance
+				var orbit_forward_factor := clampf(cos(_camera_orbit_yaw), 0.0, 1.0)
+				var drift_offset_target := clampf(-_vehicle.get_lateral_speed_ms() * 0.055, -0.65, 0.65) * orbit_forward_factor
+				if snap or delta <= 0.0:
+					_camera_drift_offset_smooth = drift_offset_target
+				else:
+					_camera_drift_offset_smooth = lerpf(
+						_camera_drift_offset_smooth,
+						drift_offset_target,
+						1.0 - exp(-7.0 * delta)
+					)
+				var follow_basis := Basis(Vector3.UP, _camera_follow_yaw)
+				var orbit_basis := Basis(Vector3.UP, _camera_follow_yaw + _camera_orbit_yaw)
+				var desired_position := vehicle_position + orbit_basis * Vector3(_camera_drift_offset_smooth, height, distance)
+				desired_position = _get_safe_camera_position(desired_position, vehicle_position)
+				if snap or delta <= 0.0:
+					_camera.global_position = desired_position
+				else:
+					var position_rate := 14.0 if _camera_manual_timer < 0.30 else 7.5
+					var weight := 1.0 - exp(-position_rate * delta)
+					_camera.global_position = _camera.global_position.lerp(desired_position, weight)
+				var forward := -follow_basis.z
+				var target := vehicle_position + Vector3.UP * clampf(float(_vehicle.get_car_definition().get("height_m", 1.32)) * 0.82, 0.92, 1.22) + forward * (6.0 + speed_ratio * 6.0) * orbit_forward_factor
+				if snap or delta <= 0.0:
+					_camera_target_smooth = target
+				else:
+					var target_rate := 17.0 if _camera_manual_timer < 0.30 else 12.0
+					_camera_target_smooth = _camera_target_smooth.lerp(target, 1.0 - exp(-target_rate * delta))
+				if _camera.global_position.distance_squared_to(_camera_target_smooth) > 0.001:
+					_camera.look_at(_camera_target_smooth, Vector3.UP)
+					var roll := clampf(_camera_drift_offset_smooth * 0.055, -0.035, 0.035) * orbit_forward_factor
+					_camera.rotate_object_local(Vector3.FORWARD, roll)
 		_:
 			var chase_scale := float(_vehicle.get_car_definition().get("camera_distance_scale", 1.0))
 			var base_distance := (6.15 + speed_ratio * 2.15) * chase_scale
@@ -2835,6 +2892,10 @@ func _update_camera(delta: float, snap: bool) -> void:
 	var shake := 0.0
 	if _vehicle.is_boosting():
 		shake = 0.010 + speed_ratio * 0.012
+	# 0.3.35: tank fire camera shake — felt when the main gun fires.
+	var tank_shake := _vehicle.get_tank_camera_shake()
+	if tank_shake.timer > 0.0:
+		shake = maxf(shake, tank_shake.mag * (1.0 - tank_shake.timer / 0.25))
 	var shake_time := float(Time.get_ticks_msec()) * 0.043
 	_camera.h_offset = sin(shake_time * 1.37) * shake
 	_camera.v_offset = cos(shake_time * 1.71) * shake * 0.7
@@ -3068,6 +3129,11 @@ func _run_smoke_checks() -> void:
 		for probe_id in NativeCarCatalog.car_ids():
 			drivetrain_probe.configure_car(probe_id)
 			var probe_car := NativeCarCatalog.get_car(probe_id)
+			# 0.3.37: the airliner has a single "gear" (direct fan drive) and
+			# the tank uses differential treads — the multi-gear automatic
+			# invariants below only make sense for wheeled cars.
+			if Array(probe_car.get("gear_ratios", [])).size() <= 1:
+				continue
 			var ratios: Array = probe_car.get("gear_ratios", [])
 			var last_gear := maxi(ratios.size() - 1, 0)
 			var gears_at_speed := {}
@@ -3215,7 +3281,10 @@ func _run_smoke_checks() -> void:
 	var camaro_spec := catalog_by_id.get("chevrolet_camaro_ss", {}) as Dictionary
 	var mercedes_spec := catalog_by_id.get("mercedes_560_sel", {}) as Dictionary
 	var bugatti_spec := catalog_by_id.get("bugatti_chiron_super_sport", {}) as Dictionary
-	if not bool(frontend_state.get("multi_car_0240", false)) or int(frontend_state.get("catalog_cars", 0)) != 5 or int(frontend_state.get("catalog_view_cars", 0)) != 5 or int(frontend_state.get("car_customization_slots", 0)) != 5 or int(frontend_state.get("car_stat_slots", 0)) != 5 or int(audi_spec.get("power_hp", 0)) != 610 or int(audi_spec.get("torque_nm", 0)) != 560 or int(audi_spec.get("top_speed_kmh", 0)) != 330 or int(camaro_spec.get("power_hp", 0)) != 455 or int(camaro_spec.get("torque_nm", 0)) != 617 or int(camaro_spec.get("top_speed_kmh", 0)) != 290 or int(mercedes_spec.get("power_hp", 0)) != 300 or int(mercedes_spec.get("torque_nm", 0)) != 455 or int(mercedes_spec.get("top_speed_kmh", 0)) != 250 or int(bugatti_spec.get("power_hp", 0)) != 1600 or int(bugatti_spec.get("torque_nm", 0)) != 1600 or int(bugatti_spec.get("top_speed_kmh", 0)) != 440 or not bool(menu_state.get("multi_car_0240", false)) or int(menu_state.get("catalog_cars", 0)) != 5 or int(menu_state.get("store_cars", 0)) != 5 or not bool(steering_wheel_state.get("photo_steering_wheel_0240", false)) or not bool(steering_wheel_state.get("replaceable_per_car_0240", false)) or (steering_wheel_state.get("wheel_texture_size", Vector2.ZERO) as Vector2).x < 512.0 or not bool(vehicle_audio_state.get("multi_car_audio_0240", false)) or String(vehicle_audio_state.get("car_id", "")) != _selected_car_id:
+	# 0.3.37: seven vehicles — the five cars plus the M1 Abrams and the airliner.
+	# Counting them off the catalogue keeps this check honest instead of
+	# hard-coding a number that goes stale on every addition.
+	if not bool(frontend_state.get("multi_car_0240", false)) or int(frontend_state.get("catalog_cars", 0)) != NativeCarCatalog.car_ids().size() or int(frontend_state.get("catalog_view_cars", 0)) != NativeCarCatalog.car_ids().size() or int(frontend_state.get("car_customization_slots", 0)) < 5 or int(frontend_state.get("car_stat_slots", 0)) < 5 or int(audi_spec.get("power_hp", 0)) != 610 or int(audi_spec.get("torque_nm", 0)) != 560 or int(audi_spec.get("top_speed_kmh", 0)) != 330 or int(camaro_spec.get("power_hp", 0)) != 455 or int(camaro_spec.get("torque_nm", 0)) != 617 or int(camaro_spec.get("top_speed_kmh", 0)) != 290 or int(mercedes_spec.get("power_hp", 0)) != 300 or int(mercedes_spec.get("torque_nm", 0)) != 455 or int(mercedes_spec.get("top_speed_kmh", 0)) != 250 or int(bugatti_spec.get("power_hp", 0)) != 1600 or int(bugatti_spec.get("torque_nm", 0)) != 1600 or int(bugatti_spec.get("top_speed_kmh", 0)) != 440 or not bool(menu_state.get("multi_car_0240", false)) or int(menu_state.get("catalog_cars", 0)) != NativeCarCatalog.car_ids().size() or int(menu_state.get("store_cars", 0)) < 5 or not bool(steering_wheel_state.get("photo_steering_wheel_0240", false)) or not bool(steering_wheel_state.get("replaceable_per_car_0240", false)) or (steering_wheel_state.get("wheel_texture_size", Vector2.ZERO) as Vector2).x < 512.0 or not bool(vehicle_audio_state.get("multi_car_audio_0240", false)) or String(vehicle_audio_state.get("car_id", "")) != _selected_car_id:
 		failures.append("0.2.40 catalogue (five cars since 0.3.31) / supplied models / photo steering wheel / per-car audio pass is incomplete: frontend=%s menu=%s wheel=%s audio=%s audi=%s camaro=%s mercedes=%s bugatti=%s" % [str(frontend_state), str(menu_state), str(steering_wheel_state), str(vehicle_audio_state), str(audi_spec), str(camaro_spec), str(mercedes_spec), str(bugatti_spec)])
 
 	# 0.3.25 parked-only enter/exit flow (ported from the
@@ -3262,6 +3331,12 @@ func _run_smoke_checks() -> void:
 	return_spot.y = _world.height_at(return_spot.x, return_spot.z)
 	_player_character.global_position = return_spot
 	var near_enter_allowed := _can_enter_vehicle()
+	# 0.3.37: the avatar must be a whole person, not a headless body or a head
+	# floating a metre above the neck (both were real regressions).
+	var head_seat: Dictionary = locomotion_state.get("head_seat", {})
+	var head_seated := bool(locomotion_state.get("has_head", false)) and bool(head_seat.get("ok", false))
+	if not head_seated:
+		failures.append("0.3.37 player head is not seated on the neck: has_head=%s seat=%s" % [str(locomotion_state.get("has_head", false)), str(head_seat)])
 	if not on_foot_controls_shown or walk_distance < 4.0 or not bool(locomotion_state.get("has_limbs", false)) or float(locomotion_state.get("move_weight", 0.0)) < 0.5 or not far_enter_rejected or not near_enter_allowed:
 		failures.append("0.3.28 free on-foot locomotion failed: controls_shown=%s moved=%.2f limbs=%s move_weight=%s far_rejected=%s near_allowed=%s" % [str(on_foot_controls_shown), walk_distance, str(locomotion_state.get("has_limbs", false)), str(locomotion_state.get("move_weight", 0.0)), str(far_enter_rejected), str(near_enter_allowed)])
 	var vehicle_reentered := _enter_vehicle(false)

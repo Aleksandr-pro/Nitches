@@ -152,6 +152,38 @@ var _tank_barrel_node: Node3D
 var _tank_muzzle_node: Node3D
 var _tank_shell_scene: PackedScene
 
+# 0.3.37 Aircraft mode — the converted RichTown airliner.  When
+# vehicle_mode == "aircraft" the controller blends a ground taxi model into a
+# lift-based flight model once the aircraft passes rotate speed; the gear,
+# ailerons, elevators, rudder and flaps are animated from the GLB nodes.
+var _aircraft_mode := false
+var _airborne := false
+var _airspeed_ms := 0.0
+var _pitch_deg := 0.0
+var _bank_deg := 0.0
+var _throttle := 0.0
+var _gear_down := true
+var _lift_speed := 68.0
+var _rotate_speed := 74.0
+var _stall_speed := 52.0
+var _aileron_l: Node3D
+var _aileron_r: Node3D
+var _elevator_l: Node3D
+var _elevator_r: Node3D
+var _rudder: Node3D
+var _flap_l: Node3D
+var _flap_r: Node3D
+var _gear_node: Node3D
+
+# 0.3.35 Tank recoil & effects state.
+var _tank_recoil_angle := 0.0        # barrel recoil angle (radians, kicks up on fire)
+var _tank_recoil_settle_rate := 8.0  # rad/s return to aim
+var _tank_hull_kick_timer := 0.0     # seconds of hull kickback remaining
+var _tank_hull_kick_force := 0.0     # current kick force
+var _tank_smoke_timer := 0.0         # exhaust smoke emitter timer
+var _tank_camera_shake_timer := 0.0  # seconds of camera shake remaining
+var _tank_camera_shake_mag := 0.0    # shake magnitude
+
 # 0.2.44 foliage-rustle ambience gate (throttled grid sample).
 var _audio_foliage_density := 0.0
 var _audio_foliage_timer := 0.0
@@ -219,6 +251,13 @@ var _idle_rpm := ENGINE_IDLE_RPM
 var _redline_rpm := ENGINE_REDLINE_RPM
 var _shift_up_rpm := 5950.0
 var _shift_down_rpm := 2050.0
+# 0.3.37: `ratio` and `throttle_magnitude` were locals in _update_drivetrain but
+# are read from shift_gear_up/down, toggle_manual_transmission and the torque
+# path, so the whole script failed to parse ("Identifier not declared").  They
+# are real drivetrain state and belong on the object.
+var _selected_gear_ratio := 1.0
+var _throttle_magnitude := 0.0
+
 var _gear_ratios: Array[float] = [2.32, 1.69, 1.29, 1.00]
 var _reverse_ratio := REVERSE_RATIO
 var _final_drive := FINAL_DRIVE
@@ -311,6 +350,13 @@ func _apply_car_definition() -> void:
 	_tuning_level = 0
 	_license_plate = String(car.get("default_plate", "NITCHES"))
 	_tank_mode = String(car.get("vehicle_mode", "")) == "tank"
+	_aircraft_mode = String(car.get("vehicle_mode", "")) == "aircraft"
+	_lift_speed = float(car.get("lift_speed_ms", 68.0))
+	_rotate_speed = float(car.get("rotate_speed_ms", 74.0))
+	_stall_speed = float(car.get("stall_speed_ms", 52.0))
+	_airborne = false
+	_pitch_deg = 0.0
+	_bank_deg = 0.0
 	_tank_ammo = int(car.get("ammo_capacity", 40))
 	_tank_reload_timer = float(car.get("reload_time_s", 6.0))
 	_turret_angle_deg = 0.0
@@ -398,6 +444,12 @@ func _reset_dynamic_state() -> void:
 	_tank_muzzle_node = null
 	_turret_angle_deg = 0.0
 	_barrel_angle_deg = 0.0
+	_tank_recoil_angle = 0.0
+	_tank_hull_kick_timer = 0.0
+	_tank_hull_kick_force = 0.0
+	_tank_smoke_timer = 0.0
+	_tank_camera_shake_timer = 0.0
+	_tank_camera_shake_mag = 0.0
 	_set_engine_state(ENGINE_OFF)
 
 
@@ -486,7 +538,8 @@ func _ensure_input_actions() -> void:
 	_ensure_action(&"gear_shift_down", [KEY_J, KEY_PAGEDOWN])
 	_ensure_action(&"handling_preset_toggle", [KEY_H])
 	_ensure_action(&"launch_control_arm", [KEY_L])
-	_ensure_action(&"tank_fire", [KEY_CTRL, KEY_MOUSE_BUTTON_RIGHT])
+	_ensure_action(&"tank_fire", [KEY_CTRL])
+	_ensure_mouse_action(&"tank_fire", MOUSE_BUTTON_RIGHT)
 	_ensure_action(&"tank_turret_left", [KEY_Q])
 	_ensure_action(&"tank_turret_right", [KEY_E])
 	_ensure_action(&"tank_barrel_up", [KEY_W])
@@ -508,6 +561,17 @@ func _ensure_action(action_name: StringName, keys: Array) -> void:
 		var event := InputEventKey.new()
 		event.physical_keycode = keycode
 		InputMap.action_add_event(action_name, event)
+
+
+func _ensure_mouse_action(action_name: StringName, button: MouseButton) -> void:
+	if not InputMap.has_action(action_name):
+		InputMap.add_action(action_name)
+	for existing in InputMap.action_get_events(action_name):
+		if existing is InputEventMouseButton and (existing as InputEventMouseButton).button_index == button:
+			return
+	var event := InputEventMouseButton.new()
+	event.button_index = button
+	InputMap.action_add_event(action_name, event)
 
 
 func _create_collision_shapes() -> void:
@@ -646,6 +710,21 @@ func _load_car_model() -> bool:
 		if _tank_turret_node == null or _tank_barrel_node == null:
 			push_warning("Tank model missing Turret/Barrel nodes; turret will not animate")
 
+	# 0.3.37: locate the airliner's control-surface pivots.
+	if _aircraft_mode:
+		_aileron_l = model.find_child("AileronL", true, false) as Node3D
+		_aileron_r = model.find_child("AileronR", true, false) as Node3D
+		_elevator_l = model.find_child("ElevatorL", true, false) as Node3D
+		_elevator_r = model.find_child("ElevatorR", true, false) as Node3D
+		_rudder = model.find_child("Rudder", true, false) as Node3D
+		_flap_l = model.find_child("FlapL", true, false) as Node3D
+		_flap_r = model.find_child("FlapR", true, false) as Node3D
+		_gear_node = model.find_child("LandingGear", true, false) as Node3D
+		if _aileron_l == null or _elevator_l == null or _gear_node == null:
+			push_warning("Airliner model missing control-surface nodes; flight surfaces will not animate")
+	_model_loaded = true
+	return true
+
 
 func _find_tank_node(root: Node, candidates: Array[String]) -> Node:
 	# 1. Exact path match.
@@ -683,8 +762,6 @@ func _collect_nodes_by_keyword(node: Node, keywords: Array[String], found: Array
 		_collect_nodes_by_keyword(child, keywords, found)
 		if found.size() > 0:
 			return
-	_model_loaded = true
-	return true
 
 
 func _count_mesh_instances(node: Node) -> int:
@@ -1798,7 +1875,7 @@ func _physics_process(delta: float) -> void:
 	# 0.3.34 Tank mode input.
 	if _tank_mode and _engine_state == ENGINE_RUNNING:
 		# Turret traverse: Q/E rotate the turret left/right relative to hull.
-		var turret_rate := float(_car_definition.get("turret_traverse_deg_s", 45.0)) * deg_to_rad
+		var turret_rate := float(_car_definition.get("turret_traverse_deg_s", 45.0)) * deg_to_rad(1.0)
 		if Input.is_action_pressed(&"tank_turret_left"):
 			_turret_angle_deg += turret_rate * delta
 		if Input.is_action_pressed(&"tank_turret_right"):
@@ -1806,15 +1883,15 @@ func _physics_process(delta: float) -> void:
 		_turret_angle_deg = wrapf(_turret_angle_deg, -PI, PI)
 
 		# Barrel elevation: Shift+W / Shift+S raise/lower the gun.
-		var barrel_rate := float(_car_definition.get("barrel_elevate_deg_s", 20.0)) * deg_to_rad
+		var barrel_rate := float(_car_definition.get("barrel_elevate_deg_s", 20.0)) * deg_to_rad(1.0)
 		if Input.is_action_pressed(&"tank_barrel_up") and Input.is_action_pressed(&"boost"):
 			_barrel_angle_deg = clampf(_barrel_angle_deg + barrel_rate * delta,
-				float(_car_definition.get("barrel_min_elevation_deg", -8.0)) * deg_to_rad,
-				float(_car_definition.get("barrel_max_elevation_deg", 18.0)) * deg_to_rad)
+				float(_car_definition.get("barrel_min_elevation_deg", -8.0)) * deg_to_rad(1.0),
+				float(_car_definition.get("barrel_max_elevation_deg", 18.0)) * deg_to_rad(1.0))
 		if Input.is_action_pressed(&"tank_barrel_down") and Input.is_action_pressed(&"boost"):
 			_barrel_angle_deg = clampf(_barrel_angle_deg - barrel_rate * delta,
-				float(_car_definition.get("barrel_min_elevation_deg", -8.0)) * deg_to_rad,
-				float(_car_definition.get("barrel_max_elevation_deg", 18.0)) * deg_to_rad)
+				float(_car_definition.get("barrel_min_elevation_deg", -8.0)) * deg_to_rad(1.0),
+				float(_car_definition.get("barrel_max_elevation_deg", 18.0)) * deg_to_rad(1.0))
 
 		# Fire: Ctrl or right mouse button.
 		if Input.is_action_just_pressed(&"tank_fire") and not _tank_reloading and _tank_ammo > 0:
@@ -1962,6 +2039,7 @@ func _update_drivetrain(delta: float) -> void:
 
 	_gear_shift_timer = maxf(_gear_shift_timer - delta, 0.0)
 	var ratio := _reverse_ratio if _reverse_engaged else _gear_ratios[_current_gear]
+	_selected_gear_ratio = ratio
 	_coupled_rpm = absf(_drivetrain_forward_speed) / maxf(_wheel_radius, 0.01) * 60.0 / TAU * ratio * _final_drive
 	_desired_automatic_gear = _current_gear
 	if not _reverse_engaged:
@@ -1983,7 +2061,7 @@ func _update_drivetrain(delta: float) -> void:
 	if not _manual_transmission and not _reverse_engaged and _gear_shift_timer <= 0.0:
 		if _desired_automatic_gear > _current_gear and throttle_input > -0.03:
 			_current_gear += 1
-			ratio = _gear_ratios[_current_gear]
+			_selected_gear_ratio = _gear_ratios[_current_gear]
 			_coupled_rpm = _coupled_rpm_for_gear(_drivetrain_forward_speed, _current_gear)
 			_engine_rpm = clampf(maxf(_coupled_rpm, _idle_rpm), _idle_rpm, _redline_rpm)
 			_gear_shift_timer = 0.24
@@ -1992,7 +2070,7 @@ func _update_drivetrain(delta: float) -> void:
 				_vehicle_audio.play_shift(false, clampf(absf(throttle_input), 0.2, 1.0))
 		elif _desired_automatic_gear < _current_gear and absf(_forward_speed) > 3.0:
 			_current_gear -= 1
-			ratio = _gear_ratios[_current_gear]
+			_selected_gear_ratio = _gear_ratios[_current_gear]
 			_coupled_rpm = _coupled_rpm_for_gear(_drivetrain_forward_speed, _current_gear)
 			_engine_rpm = clampf(maxf(_coupled_rpm, _idle_rpm), _idle_rpm, _redline_rpm)
 			_gear_shift_timer = 0.17
@@ -2010,9 +2088,9 @@ func _update_drivetrain(delta: float) -> void:
 			# Hold RPM at the target: if we're under, give full throttle;
 			# if we're at/over, cut torque to hover at target.
 			if _engine_rpm < _launch_control_target_rpm:
-				throttle_magnitude = 1.0
+				_throttle_magnitude = 1.0
 			else:
-				throttle_magnitude = 0.0
+				_throttle_magnitude = 0.0
 				launch_control_torque_cut = 0.15
 			# Small controlled slip keeps the car on the edge of traction.
 			_wheelspin_excess_speed = move_toward(_wheelspin_excess_speed, 3.0, 25.0 * delta)
@@ -2021,12 +2099,12 @@ func _update_drivetrain(delta: float) -> void:
 	elif _launch_control_active:
 		_launch_control_active = false
 
-	var throttle_magnitude := 0.0
+	_throttle_magnitude = 0.0
 	if _reverse_engaged:
-		throttle_magnitude = absf(minf(throttle_input, 0.0))
+		_throttle_magnitude = absf(minf(throttle_input, 0.0))
 	elif throttle_input > 0.03:
-		throttle_magnitude = throttle_input
-	var torque := _engine_torque_curve(_engine_rpm) * throttle_magnitude
+		_throttle_magnitude = throttle_input
+	var torque := _engine_torque_curve(_engine_rpm) * _throttle_magnitude
 	if boost_active and not _reverse_engaged:
 		torque *= 1.34
 	torque *= launch_control_torque_cut
@@ -2081,6 +2159,9 @@ func _update_drivetrain(delta: float) -> void:
 	# 0.3.34: tank mode replaces wheel drive with differential treads.
 	if _tank_mode:
 		_apply_tank_treads(delta, throttle_input, -throttle_input)
+	# 0.3.37: aircraft mode blends taxi into lift-based flight.
+	if _aircraft_mode:
+		_apply_aircraft_flight(delta, throttle_input)
 
 
 func shift_gear_up() -> void:
@@ -2090,7 +2171,7 @@ func shift_gear_up() -> void:
 	if _gear_shift_cooldown > 0.0:
 		return
 	_current_gear += 1
-	ratio = _gear_ratios[_current_gear]
+	_selected_gear_ratio = _gear_ratios[_current_gear]
 	_coupled_rpm = _coupled_rpm_for_gear(_drivetrain_forward_speed, _current_gear)
 	_engine_rpm = clampf(maxf(_coupled_rpm, _idle_rpm), _idle_rpm, _redline_rpm)
 	_gear_shift_cooldown = _gear_shift_min_cooldown
@@ -2108,7 +2189,7 @@ func shift_gear_down() -> void:
 	if _gear_shift_cooldown > 0.0:
 		return
 	_current_gear -= 1
-	ratio = _gear_ratios[_current_gear]
+	_selected_gear_ratio = _gear_ratios[_current_gear]
 	var coupled := _coupled_rpm_for_gear(_drivetrain_forward_speed, _current_gear)
 	# Blip towards the lower gear's coupled RPM (rev-match).
 	_engine_rpm = clampf(maxf(coupled, _idle_rpm), _idle_rpm, _redline_rpm)
@@ -2148,11 +2229,54 @@ func _update_tank(delta: float) -> void:
 			_tank_reloading = false
 			_tank_ammo = int(_car_definition.get("ammo_capacity", 40))
 
-	# Apply turret/barrel aim to visual nodes if they exist.
+	# Barrel recoil settle — returns barrel to aim angle after kick.
+	if _tank_recoil_angle > 0.001:
+		_tank_recoil_angle = move_toward(_tank_recoil_angle, 0.0, _tank_recoil_settle_rate * delta)
+	elif _tank_recoil_angle < -0.001:
+		_tank_recoil_angle = move_toward(_tank_recoil_angle, 0.0, _tank_recoil_settle_rate * delta)
+
+	# Hull kickback decays after firing.
+	if _tank_hull_kick_timer > 0.0:
+		_tank_hull_kick_timer = maxf(_tank_hull_kick_timer - delta, 0.0)
+		if _tank_hull_kick_timer <= 0.0:
+			_tank_hull_kick_force = 0.0
+	else:
+		_tank_hull_kick_force = move_toward(_tank_hull_kick_force, 0.0, 15.0 * delta)
+
+	# Camera shake decays.
+	if _tank_camera_shake_timer > 0.0:
+		_tank_camera_shake_timer = maxf(_tank_camera_shake_timer - delta, 0.0)
+		if _tank_camera_shake_timer <= 0.0:
+			_tank_camera_shake_mag = 0.0
+
+	# Apply turret/barrel aim to visual nodes (barrel includes recoil offset).
 	if _tank_turret_node != null and is_instance_valid(_tank_turret_node):
 		_tank_turret_node.rotation = Vector3(0.0, _turret_angle_deg, 0.0)
 	if _tank_barrel_node != null and is_instance_valid(_tank_barrel_node):
-		_tank_barrel_node.rotation = Vector3(_barrel_angle_deg, 0.0, 0.0)
+		_tank_barrel_node.rotation = Vector3(_barrel_angle_deg + _tank_recoil_angle, 0.0, 0.0)
+
+	# Exhaust smoke — puffs from rear when engine is under load.
+	_tank_smoke_timer -= delta
+	if _tank_smoke_timer <= 0.0 and _engine_state == ENGINE_RUNNING and absf(throttle_input) > 0.15:
+		_tank_smoke_timer = 0.25
+		_spawn_tank_exhaust_smoke()
+
+
+func _spawn_tank_exhaust_smoke() -> void:
+	# Procedural dark smoke puff from tank exhaust (rear-right of hull).
+	var smoke := Node3D.new()
+	smoke.global_position = global_position + Basis(Vector3.UP, _turret_angle_deg) * Vector3(1.2, 0.75, 4.2)
+	var mesh := MeshInstance3D.new()
+	mesh.mesh = SphereMesh.new()
+	mesh.mesh.size = Vector3(0.5, 0.5, 0.5)
+	smoke.add_child(mesh)
+	var fade_t := Timer.new()
+	fade_t.one_shot = true
+	fade_t.wait_time = 1.2
+	fade_t.timeout.connect(func() -> void: smoke.queue_free())
+	smoke.add_child(fade_t)
+	fade_t.start()
+	get_tree().get_current_scene().add_child(smoke)
 
 
 func _fire_tank_shell() -> void:
@@ -2161,10 +2285,10 @@ func _fire_tank_shell() -> void:
 	var shell := _tank_shell_scene.instantiate()
 	var muzzle_global := _tank_muzzle_node.global_transform if _tank_muzzle_node != null else global_transform
 	shell.global_transform = muzzle_global
-	# Aim: combine turret yaw and barrel pitch.
+	# Aim: combine turret yaw and barrel pitch (+ recoil).
 	var aim_dir := -global_transform.basis.z
 	aim_dir = aim_dir.rotated(Vector3.UP, _turret_angle_deg)
-	aim_dir = aim_dir.rotated(aim_dir.cross(Vector3.UP).normalized(), _barrel_angle_deg)
+	aim_dir = aim_dir.rotated(aim_dir.cross(Vector3.UP).normalized(), _barrel_angle_deg + _tank_recoil_angle)
 	var shell_rb := shell as RigidBody3D
 	if shell_rb != null:
 		shell_rb.linear_velocity = aim_dir * float(_car_definition.get("shell_speed_ms", 1700.0))
@@ -2172,37 +2296,51 @@ func _fire_tank_shell() -> void:
 	_tank_ammo -= 1
 	_tank_reloading = true
 	_tank_reload_timer = float(_car_definition.get("reload_time_s", 6.0))
-	# 0.3.34: barrel recoil — kick the barrel back on fire, then settle.
-	if _tank_barrel_node != null and is_instance_valid(_tank_barrel_node):
-		var recoil_t := Timer.new()
-		recoil_t.one_shot = true
-		recoil_t.wait_time = 0.12
-		recoil_t.timeout.connect(func() -> void:
-			if is_instance_valid(_tank_barrel_node):
-				_tank_barrel_node.rotation = Vector3(_barrel_angle_deg, 0.0, 0.0)
-		)
-		add_child(recoil_t)
-		recoil_t.start()
-		_tank_barrel_node.rotation = Vector3(_barrel_angle_deg + 0.25, 0.0, 0.0)
-	# Muzzle flash visual.
+	# 0.3.35: barrel recoil — kick barrel up, then settle.
+	_tank_recoil_angle = 0.35
+	# Hull kickback — push tank backward slightly.
+	_tank_hull_kick_timer = 0.15
+	_tank_hull_kick_force = mass * 12.0
+	apply_central_force(global_transform.basis.z * _tank_hull_kick_force)
+	# Camera shake — felt by the player.
+	_tank_camera_shake_timer = 0.25
+	_tank_camera_shake_mag = 0.12
+	# Muzzle flash — bright, short-lived.
 	var flash := Node3D.new()
 	flash.global_position = muzzle_global.origin
 	var flash_mesh := MeshInstance3D.new()
 	flash_mesh.mesh = SphereMesh.new()
-	flash_mesh.mesh.size = Vector3(0.3, 0.3, 0.3)
+	flash_mesh.mesh.size = Vector3(0.45, 0.45, 0.45)
 	flash.add_child(flash_mesh)
 	var flash_t := Timer.new()
 	flash_t.one_shot = true
-	flash_t.wait_time = 0.08
+	flash_t.wait_time = 0.06
 	flash_t.timeout.connect(func() -> void: flash.queue_free())
 	flash.add_child(flash_t)
 	flash_t.start()
 	get_tree().get_current_scene().add_child(flash)
+	# Muzzle smoke — dark puff from barrel.
+	var msmoke := Node3D.new()
+	msmoke.global_position = muzzle_global.origin
+	var mmesh := MeshInstance3D.new()
+	mmesh.mesh = SphereMesh.new()
+	mmesh.mesh.size = Vector3(0.35, 0.35, 0.35)
+	msmoke.add_child(mmesh)
+	var mt := Timer.new()
+	mt.one_shot = true
+	mt.wait_time = 0.5
+	mt.timeout.connect(func() -> void: msmoke.queue_free())
+	msmoke.add_child(mt)
+	mt.start()
+	get_tree().get_current_scene().add_child(msmoke)
+	if _vehicle_audio != null and not _audio_suspended:
+		_vehicle_audio.play_tank_fire()
 
 
-## 0.3.34: differential tread steering for tank mode — left/right tread
+## 0.3.35: differential tread steering for tank mode — left/right tread
 ## speeds differ to yaw the hull, instead of the front-wheel Ackermann
-## steering used by cars.
+## steering used by cars.  Includes track slip: aggressive throttle on one
+## tread while the other is braked spins that tread instead of turning.
 func _apply_tank_treads(delta: float, throttle: float, brake: float) -> void:
 	if not _tank_mode:
 		return
@@ -2220,12 +2358,31 @@ func _apply_tank_treads(delta: float, throttle: float, brake: float) -> void:
 		var brake_mag := clampf(brake, 0.0, 1.0)
 		left_speed = lerpf(left_speed, 0.0, brake_mag)
 		right_speed = lerpf(right_speed, 0.0, brake_mag)
+	# Track slip: if one tread is driven and the other is braked (or
+	# reversed), the driven tread slips instead of the tank pivoting
+	# perfectly — this gives the heavy, sluggish feel of a 62-tonne MBT.
+	var slip_threshold := 0.5
+	var left_slip := 0.0
+	var right_slip := 0.0
+	if left_speed > slip_threshold and right_speed < -slip_threshold:
+		# Counter-steering with throttle — outer tread slips.
+		left_slip = 0.35
+		right_slip = 0.10
+	elif right_speed > slip_threshold and left_speed < -slip_threshold:
+		left_slip = 0.10
+		right_slip = 0.35
+	# Apply slip: reduces effective force on the slipping tread.
+	var left_eff := left_speed * (1.0 - left_slip)
+	var right_eff := right_speed * (1.0 - right_slip)
 	# Convert to a single forward force + yaw torque on the rigid body.
 	var track_width := float(_car_definition.get("rear_track_m", 2.40))
-	var forward_force := (left_speed + right_speed) * 0.5 * mass * 9.81 * 0.9
-	var yaw_torque := (right_speed - left_speed) * 0.5 * mass * 9.81 * track_width * 0.35
+	var forward_force := (left_eff + right_eff) * 0.5 * mass * 9.81 * 0.85
+	var yaw_torque := (right_eff - left_eff) * 0.5 * mass * 9.81 * track_width * 0.30
 	apply_central_force(-global_transform.basis.z * forward_force)
 	apply_torque(Vector3.UP * yaw_torque)
+	# Apply hull kickback from last shot (pushes tank backward).
+	if _tank_hull_kick_timer > 0.0:
+		apply_central_force(global_transform.basis.z * _tank_hull_kick_force * delta * 60.0)
 
 
 func _apply_suspension_and_tyres(delta: float) -> void:
@@ -2810,6 +2967,14 @@ func is_boosting() -> bool:
 	return boost_active
 
 
+## 0.3.35: returns current tank camera-shake magnitude (0.0 when not shaking).
+func get_tank_camera_shake() -> Dictionary:
+	return {
+		"timer": _tank_camera_shake_timer,
+		"mag": _tank_camera_shake_mag,
+	}
+
+
 func get_drift_angle_degrees() -> float:
 	if absf(_forward_speed) < 0.5:
 		return 0.0
@@ -2967,7 +3132,128 @@ func toggle_manual_transmission() -> bool:
 	_manual_transmission = not _manual_transmission
 	if _manual_transmission:
 		_current_gear = 1
-		ratio = _gear_ratios[_current_gear]
+		_selected_gear_ratio = _gear_ratios[_current_gear]
 		_coupled_rpm = _coupled_rpm_for_gear(_drivetrain_forward_speed, _current_gear)
 		_engine_rpm = clampf(maxf(_coupled_rpm, _idle_rpm), _idle_rpm, _redline_rpm)
 	return _manual_transmission
+
+
+## ── 0.3.37 airliner flight model ────────────────────────────────────────────
+## Below rotate speed the airliner taxis on its gear with the normal vehicle
+## physics; above it the wings carry the weight and the controller takes over
+## the vertical axis.  This is deliberately arcade-flight (the project is a
+## festival racer, not a simulator): lift ramps in smoothly, banking turns the
+## aircraft, and stalling drops the nose.
+func _apply_aircraft_flight(delta: float, throttle_input: float) -> void:
+	_throttle = clampf(throttle_input, -0.35, 1.0)
+	_airspeed_ms = linear_velocity.length()
+
+	# Guard every InputMap lookup: the headless smoke pass runs the controller
+	# without registering actions, and get_axis() on a missing action errors.
+	var steer_input := _safe_axis(&"steer_right", &"steer_left")
+	var pitch_input := _safe_axis(&"tank_barrel_down", &"tank_barrel_up")
+	if InputMap.has_action(&"handbrake") and Input.is_action_just_pressed(&"handbrake"):
+		_set_gear(not _gear_down)
+
+	# Ground roll: hold the nosewheel until the aircraft has flying speed.
+	if not _airborne:
+		_pitch_deg = lerpf(_pitch_deg, 0.0, clampf(delta * 3.0, 0.0, 1.0))
+		_bank_deg = lerpf(_bank_deg, 0.0, clampf(delta * 3.0, 0.0, 1.0))
+		_airborne = _airspeed_ms >= _rotate_speed and _pitch_deg > deg_to_rad(1.0)
+		_apply_aircraft_surfaces(steer_input, pitch_input)
+		return
+
+	# --- airborne ---
+	var roll_rate := float(_car_definition.get("yoke_roll_rate", 1.15))
+	var pitch_rate := float(_car_definition.get("yoke_pitch_rate", 0.85))
+	var max_bank := float(_car_definition.get("max_bank_deg", 38.0))
+	var max_pitch := float(_car_definition.get("max_pitch_deg", 18.0))
+
+	_bank_deg = clampf(_bank_deg - steer_input * roll_rate * 60.0 * delta, -max_bank, max_bank)
+	_pitch_deg = clampf(_pitch_deg + pitch_input * pitch_rate * 30.0 * delta, -max_pitch, max_pitch)
+
+	# Stall: below stall speed the nose drops and lift collapses.
+	var speed_ratio := clampf(_airspeed_ms / maxf(_lift_speed, 1.0), 0.0, 1.6)
+	if _airspeed_ms < _stall_speed:
+		_pitch_deg = lerpf(_pitch_deg, -max_pitch, clampf(delta * 1.6, 0.0, 1.0))
+		speed_ratio *= 0.35
+
+	# Lift: vertical velocity target from pitch + throttle, applied as a
+	# velocity rather than a force so the ship stays stable at any framerate.
+	var climb := float(_car_definition.get("climb_rate_ms", 12.5))
+	var target_vy := sin(_pitch_deg) * _airspeed_ms * 0.55 + (_throttle * climb * 0.35)
+	target_vy -= (1.0 - clampf(speed_ratio, 0.0, 1.0)) * 22.0   # sink when slow
+	linear_velocity.y = lerpf(linear_velocity.y, target_vy, clampf(delta * 2.2, 0.0, 1.0))
+
+	# Bank converts to a yaw rate, so a coordinated turn comes out of the roll.
+	if absf(_bank_deg) > 0.5:
+		var turn := deg_to_rad(_bank_deg) * 0.55 * clampf(_airspeed_ms / _lift_speed, 0.2, 1.6)
+		rotate_object_local(Vector3.UP, turn * delta)
+
+	# Keep the hull aligned with the flight attitude.  The rigid body is driven
+	# by velocity, so only its rotation is steered here.  Yaw is preserved from
+	# the current transform so the bank-to-turn above is not undone.
+	var desired_basis := Basis.from_euler(
+		Vector3(deg_to_rad(_pitch_deg), rotation.y, deg_to_rad(_bank_deg)), EULER_ORDER_YXZ)
+	global_transform.basis = global_transform.basis.slerp(
+		desired_basis, clampf(delta * 3.0, 0.0, 1.0)).orthonormalized()
+
+	_apply_aircraft_surfaces(steer_input, pitch_input)
+
+
+func _safe_axis(negative_action: StringName, positive_action: StringName) -> float:
+	if not InputMap.has_action(negative_action) or not InputMap.has_action(positive_action):
+		return 0.0
+	return Input.get_axis(negative_action, positive_action)
+
+
+func _apply_aircraft_surfaces(steer: float, pitch: float) -> void:
+	var deflection := deg_to_rad(22.0)
+	if _aileron_l != null:
+		_aileron_l.rotation.x = steer * deflection
+	if _aileron_r != null:
+		_aileron_r.rotation.x = -steer * deflection
+	if _elevator_l != null:
+		_elevator_l.rotation.x = pitch * deflection
+	if _elevator_r != null:
+		_elevator_r.rotation.x = pitch * deflection
+	if _rudder != null:
+		_rudder.rotation.y = -steer * deflection * 0.6
+
+
+func _set_gear(down: bool) -> void:
+	if _gear_down == down:
+		return
+	_gear_down = down
+	var duration := float(_car_definition.get("gear_retract_time_s", 3.5))
+	if _gear_node == null or not is_inside_tree():
+		return
+	var tween := create_tween()
+	tween.tween_property(_gear_node, "position:y", 0.0 if down else -float(_car_definition.get("height_m", 12.5)) * 0.5, duration)
+	if _flap_l != null:
+		tween.parallel().tween_property(_flap_l, "rotation:x", 0.0 if down else deg_to_rad(-18.0), duration)
+	if _flap_r != null:
+		tween.parallel().tween_property(_flap_r, "rotation:x", 0.0 if down else deg_to_rad(-18.0), duration)
+
+
+func get_aircraft_mode() -> bool:
+	return _aircraft_mode
+
+
+func get_airborne() -> bool:
+	return _airborne
+
+
+func get_airspeed_ms() -> float:
+	return _airspeed_ms
+
+
+func get_flight_attitude() -> Dictionary:
+	return {
+		"pitch_deg": _pitch_deg,
+		"bank_deg": _bank_deg,
+		"airspeed_ms": _airspeed_ms,
+		"airborne": _airborne,
+		"gear_down": _gear_down,
+		"throttle": _throttle,
+	}

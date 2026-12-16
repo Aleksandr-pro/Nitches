@@ -33,6 +33,7 @@ static func car_ids() -> Array[String]:
 		"mercedes_560_sel",
 		"bugatti_chiron_super_sport",
 		"tank_m1_abrams",
+		"airliner_jet",
 	]
 
 
@@ -148,7 +149,8 @@ static func _build_cars() -> Dictionary:
 		"chevrolet_camaro_ss": _camaro_ss(),
 		"mercedes_560_sel": _mercedes_560_sel(),
 		"bugatti_chiron_super_sport": _bugatti_chiron(),
-	"tank_m1_abrams": _tank(),
+		"tank_m1_abrams": _tank(),
+		"airliner_jet": _airliner(),
 	}
 
 
@@ -632,8 +634,11 @@ static func _tank() -> Dictionary:
 	return _with_common({
 		"id": "tank_m1_abrams",
 		"name": "Абрахмс М1",
-		"price_cr": 250000,
-		"owned_by_default": false,
+		# 0.3.37: the tank is a test-drive vehicle, not a store item.  At
+		# 250 000 CR with a 15 000 CR start balance it could never be sat in,
+		# which read as "cant get in the tank" — unlock it from the garage.
+		"price_cr": 0,
+		"owned_by_default": true,
 		"short_name": "M1A2",
 		"year": 1986,
 		"year_label": "'86",
@@ -650,10 +655,16 @@ static func _tank() -> Dictionary:
 		"drivetrain": "awd",
 		# Тяжёлый, низкий, широкий — устойчивая платформа.
 		"model_path": "res://assets/vehicles/tank_m1_abrams.glb",
-		# Имена узлов в GLB для башни, ствола и дула (ищутся при загрузке).
+		# 0.3.37: the converted GLB (scripts/convert_tank_abrams.py) exposes a
+		# real rig under a Tank root: Hull / Turret -> Barrel -> Muzzle.  The
+		# upstream model.glb had 493 unnamed meshes and no turret nodes at all,
+		# which is why the turret never traversed.
 		"turret_node_path": "Turret",
 		"barrel_node_path": "Turret/Barrel",
 		"muzzle_node_path": "Turret/Barrel/Muzzle",
+		# Turret yaw pivot sits at the hull deck, barrel pitch at the trunnion.
+		"turret_pivot_y": 1.62,
+		"barrel_pivot_y": 2.62,
 		# Сцена снаряда tank shell.
 		"shell_scene_path": "res://scenes/tank_shell.tscn",
 		"mass_kg": 62000.0,
@@ -718,4 +729,105 @@ static func _tank() -> Dictionary:
 		"garage_camera_scale": 0.62,
 		"camera_distance_scale": 1.45,
 		"silhouette": "tank",
+	})
+
+
+## 0.3.37: seventh vehicle — the RichTown airport airliner, converted from the
+## static airport prop (4 294 tris, no gear, no textures) into a flyable jet by
+## scripts/convert_airliner.py: added landing gear, control-surface pivots and a
+## baked livery atlas.  vehicle_mode "aircraft" switches the controller to the
+## flight model.
+static func _airliner() -> Dictionary:
+	return _with_common({
+		"id": "airliner_jet",
+		"name": "Аирлайнэр 737",
+		"price_cr": 0,
+		"owned_by_default": true,
+		"short_name": "B737",
+		"year": 1997,
+		"year_label": "'97",
+		"category": "ПАССАЖИРСКИЙ ЛАЙНЕР • САМОЛЁТ",
+		"engine": "Два турбовентиляторных CFM56-7B, 2×27 300 lbf",
+		"power_hp": 73000,
+		"power_note": "суммарно",
+		"torque_nm": 121000,
+		"torque_rpm": 1440,
+		"accel_0_100_s": 4.2,
+		"top_speed_kmh": 876,
+		"gearbox": "Прямой привод вентиляторов",
+		"drive": "турбовентиляторный",
+		"drivetrain": "rwd",
+		"model_path": "res://assets/vehicles/airliner_jet.glb",
+		# Control-surface pivots authored by convert_airliner.py.
+		"aileron_left_path": "AileronL",
+		"aileron_right_path": "AileronR",
+		"elevator_left_path": "ElevatorL",
+		"elevator_right_path": "ElevatorR",
+		"rudder_path": "Rudder",
+		"flap_left_path": "FlapL",
+		"flap_right_path": "FlapR",
+		"gear_node_path": "LandingGear",
+		"mass_kg": 79000.0,
+		"center_of_mass": Vector3(0.0, 2.10, 0.0),
+		"angular_damp": 0.55,
+		"length_m": 39.5,
+		"width_m": 38.1,
+		"height_m": 12.5,
+		"wheelbase_m": 15.6,
+		"front_track_m": 4.2,
+		"rear_track_m": 11.0,
+		"wheel_radius_m": 0.48,
+		"wheel_ray_y": 1.05,
+		"body_collision_size": Vector3(4.2, 4.4, 38.0),
+		"body_collision_position": Vector3(0.0, 2.20, 0.0),
+		"cabin_collision_size": Vector3(3.4, 2.2, 6.0),
+		"cabin_collision_position": Vector3(0.0, 3.60, 1.20),
+		"spring_stiffness": 240000.0,
+		"spring_damping_compression": 26000.0,
+		"spring_damping_rebound": 18000.0,
+		"anti_roll_front": 90000.0,
+		"anti_roll_rear": 90000.0,
+		"spring_force_limit": 1200000.0,
+		"gear_ratios": [1.0],
+		"reverse_ratio": 1.0,
+		"final_drive": 1.0,
+		"idle_rpm": 900.0,
+		"redline_rpm": 2400.0,
+		"shift_up_rpm": 2100.0,
+		"shift_down_rpm": 1200.0,
+		"torque_curve": [
+			Vector2(900.0, 0.25), Vector2(1400.0, 0.65),
+			Vector2(1900.0, 1.00), Vector2(2400.0, 0.90),
+		],
+		"drag_area": 12.5,
+		"downforce_area": 0.0,
+		"tyre_grip_multiplier": 0.75,
+		"brake_force": 260000.0,
+		"performance_index": 505,
+		"tuning_pi_add": [0, 30, 70],
+		"ratings": {"speed": 10.0, "accel": 7.4, "handling": 3.2, "drift": 1.0},
+		# --- Aircraft-specific extensions ---
+		"vehicle_mode": "aircraft",
+		"lift_speed_ms": 68.0,
+		"rotate_speed_ms": 74.0,
+		"stall_speed_ms": 52.0,
+		"climb_rate_ms": 12.5,
+		"max_bank_deg": 38.0,
+		"max_pitch_deg": 18.0,
+		"yoke_pitch_rate": 0.85,
+		"yoke_roll_rate": 1.15,
+		"yaw_rate": 0.55,
+		"gear_retract_time_s": 3.5,
+		"audio_bank_id": "jet_turbofan",
+		"headlight_position": Vector3(0.0, 2.40, 20.80),
+		"plate_front_position": Vector3(0.0, 2.40, 22.10),
+		"plate_rear_position": Vector3(0.0, 3.10, -22.40),
+		"exhaust_position": Vector3(-6.40, 3.10, 1.40),
+		"smoke_x": 0.0,
+		"smoke_z": 0.0,
+		"contact_shadow_size": Vector2(38.0, 39.5),
+		"hood_camera_position": Vector3(0.0, 3.60, 12.00),
+		"garage_camera_scale": 0.32,
+		"camera_distance_scale": 3.20,
+		"silhouette": "airliner",
 	})
