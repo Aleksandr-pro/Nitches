@@ -549,3 +549,19 @@ jobs:
           gh api "repos/${{ github.repository }}/releases?per_page=30" \
             --jq '[.[] | select((.tag_name | startswith("wrs2-")) and .tag_name != "wrs2-content")] | .[3:] | .[].id' \
             | while read -r old; do gh api -X DELETE "repos/${{ github.repository }}/releases/$old" || true; done
+
+      - name: Verify live content update download
+        run: |
+          set -euo pipefail
+          set +e
+          timeout 65 "$GODOT_BIN" --headless --path "$PROJECT_PATH" \
+            --script res://tools/test_content_network.gd > "$RUNNER_TEMP/update-network.log" 2>&1
+          result=$?
+          set -e
+          cat "$RUNNER_TEMP/update-network.log"
+          key=$(grep '\[wrs2-update\]' "$RUNNER_TEMP/update-network.log" | tail -2 | tr '\n' ' ' || true)
+          if [ "$result" -ne 0 ] || ! grep -q '\[wrs2-update\] PASS' "$RUNNER_TEMP/update-network.log"; then
+            echo "::error title=WRS-2 updater network test::${key:-No result; inspect the network test step.}"
+            exit 1
+          fi
+          echo "::notice title=WRS-2 updater network test::$key"
