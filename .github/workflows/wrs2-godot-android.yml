@@ -577,7 +577,10 @@ jobs:
           if [ -n "$EXISTING" ]; then
             test "$EXISTING" = "$WANT" || { echo 'Content version already exists with different bytes; increment version.'; exit 1; }
           else
-            gh release upload wrs2-content "$PAYLOAD"
+            if ! output=$(gh release upload wrs2-content "$PAYLOAD" 2>&1); then
+              echo "::error title=Content upload failed::$output"
+              exit 1
+            fi
           fi
           OLD_VERSION=0
           if gh release download wrs2-content --pattern WRS2-content-manifest.json --dir /tmp/wrs2-old 2>/dev/null; then
