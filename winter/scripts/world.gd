@@ -1496,9 +1496,8 @@ func _queue_forest(index: int) -> void:
 	# Sample from the maximum possible density in this section, then thin each
 	# candidate by its local blended density. Adjacent sparse sections must also
 	# queue trees when a dense neighbour fades into them.
-	var density: float = maxf(network.BIOME_TREE_DENSITY[network.biome_for_section(index)],
-		maxf(network.BIOME_TREE_DENSITY[network.biome_for_section(index - 1)],
-			network.BIOME_TREE_DENSITY[network.biome_for_section(index + 1)]))
+	var density: float = maxf(network.tree_density_at(index, 0.5),
+		maxf(network.tree_density_at(index, 0.0), network.tree_density_at(index, 1.0)))
 	var target := ceili(900.0 * density)
 	if target <= 0:
 		return
