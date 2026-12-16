@@ -1054,6 +1054,19 @@ func _run_smoke() -> void:
 			"suspension constants disagree: vehicle says %.3f m, road says %.3f m"
 			% [expected_rest, WRS2RoadNetwork.RESTING_HEIGHT])
 
+	# A solid raycast alone does not prove the rendered car touches the road.
+	# Check actual imported wheel hubs after driving, against their own contact
+	# points. This catches a model origin offset or wheels not following travel.
+	var visual_errors := _vehicle.visual_wheel_contact_errors()
+	if visual_errors.size() < 4:
+		_smoke_failures.append("visual wheel contact: expected four grounded wheels, got %d" % visual_errors.size())
+	var visual_worst := 0.0
+	for error: float in visual_errors:
+		visual_worst = maxf(visual_worst, absf(error))
+	if visual_worst > 0.05:
+		_smoke_failures.append("visual tyres differ from road contact by %.3f m" % visual_worst)
+	print("[wrs2-smoke] visual wheel contact: wheels=%d worst=%.3f m" % [visual_errors.size(), visual_worst])
+
 	_enter_stage("check-ground")
 
 	# Decisive experiment: drop a plain box on the road. It shares nothing with

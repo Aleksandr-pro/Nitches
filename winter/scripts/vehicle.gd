@@ -345,6 +345,7 @@ func attach_model(model: WRS2CarModel) -> void:
 	if _car_model == null or _car_model.root == null:
 		return
 	add_child(_car_model.root)
+	_car_model.align_to_ride_height(SUSPENSION_REST - REST_COMPRESSION + WHEEL_RADIUS)
 	var size := _car_model.measure()
 	body_width = maxf(size.x, 1.4)
 	body_height = maxf(size.y, 0.9)
@@ -454,6 +455,26 @@ func _physics_process(delta: float) -> void:
 		spin /= maxf(float(_wheels.size()), 1.0)
 		_car_model.update_wheels(delta, spin * WHEEL_RADIUS,
 			clampf(_steer_angle / 0.58, -1.0, 1.0))
+		for wheel in _wheels:
+			var name := "Wheel_" + ("F" if wheel.front else "R") + ("L" if wheel.left else "R")
+			var length := wheel.suspension_length if wheel.grounded else SUSPENSION_REST + SUSPENSION_TRAVEL
+			_car_model.set_wheel_suspension(name, length, SUSPENSION_REST - REST_COMPRESSION)
+
+
+## Measure actual rendered tyre bottoms against the wheel raycast contacts.
+## Only grounded wheels are meaningful; INF indicates a missing named visual.
+func visual_wheel_contact_errors() -> Array[float]:
+	var result: Array[float] = []
+	if _car_model == null:
+		return result
+	var up := global_transform.basis.y.normalized()
+	for wheel in _wheels:
+		if not wheel.grounded:
+			continue
+		var name := "Wheel_" + ("F" if wheel.front else "R") + ("L" if wheel.left else "R")
+		var bottom := _car_model.wheel_bottom(name, up)
+		result.append(INF if bottom == Vector3.INF else (bottom - wheel.contact_point).dot(up))
+	return result
 
 
 ## Raycasts every wheel and turns spring compression into a normal force.

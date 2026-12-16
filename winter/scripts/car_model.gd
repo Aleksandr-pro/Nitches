@@ -29,6 +29,10 @@ var spin_nodes: Array[Node3D] = []
 var _glass_materials: Array[StandardMaterial3D] = []
 var _glass_inside := false
 var steer_nodes: Array[Node3D] = []
+var _wheel_mounts: Dictionary = {}
+var _wheel_rest_heights: Dictionary = {}
+# Radius of the actual imported rubber mesh, measured from its local AABB.
+const VISUAL_WHEEL_RADIUS := 0.313374
 var _spin_angle := 0.0
 var _steer_angle := 0.0
 
@@ -67,6 +71,8 @@ func _collect_wheels(node: Node) -> void:
 			if parent is Node3D:
 				# FL/RL are on +X in Blender, which becomes -X after the flip.
 				steer_nodes.append(parent as Node3D)
+				_wheel_mounts[String(parent.name)] = parent as Node3D
+				_wheel_rest_heights[String(parent.name)] = (parent as Node3D).position.y
 	for child in node.get_children():
 		_collect_wheels(child)
 
@@ -240,6 +246,30 @@ func _combined_aabb(node: Node, transform_in: Transform3D) -> AABB:
 				box = box.merge(child_box) if has_box else child_box
 				has_box = true
 	return box
+
+
+## The source GLB has its tyres resting on y=0, but the physics body's origin
+## is above the ground. Align the body at the suspension's static ride height.
+func align_to_ride_height(ride_height: float) -> void:
+	if root != null:
+		root.position.y = -ride_height
+
+
+## Each visible hub follows its corresponding physics strut, including droop.
+## The GLB is authored with tyre bottoms at y=0, and root is positioned at the
+## physics contact height, so static_length - length preserves that alignment.
+func set_wheel_suspension(name: String, length: float, static_length: float) -> void:
+	if not _wheel_mounts.has(name):
+		return
+	var node: Node3D = _wheel_mounts[name]
+	node.position.y = float(_wheel_rest_heights[name]) + static_length - length
+
+
+func wheel_bottom(name: String, up: Vector3) -> Vector3:
+	if not _wheel_mounts.has(name):
+		return Vector3.INF
+	var node: Node3D = _wheel_mounts[name]
+	return node.global_position - up * VISUAL_WHEEL_RADIUS
 
 
 ## Animates wheels: `spin_mps` is the ground speed along the car's forward axis,
