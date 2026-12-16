@@ -1024,11 +1024,13 @@ func _smoke_content_update() -> Dictionary:
 	updater.storage_path = test_path
 	add_child(updater)
 	var bytes := FileAccess.get_file_as_bytes("res://content/wrs2-content.json")
+	var expected_data := WRS2ContentUpdater.parse_settings(bytes)
+	var expected_version := int(expected_data.get("version", -1))
 	var hash := HashingContext.new()
 	hash.start(HashingContext.HASH_SHA256)
 	hash.update(bytes)
 	var digest := hash.finish().hex_encode()
-	var manifest_text := JSON.stringify({"schema": 1, "version": 1, "sha256": digest})
+	var manifest_text := JSON.stringify({"schema": 1, "version": expected_version, "sha256": digest})
 	var manifest := WRS2ContentUpdater.parse_manifest(manifest_text.to_utf8_buffer())
 	var bad_manifest := manifest.duplicate()
 	bad_manifest["sha256"] = "0".repeat(64)
@@ -1041,13 +1043,19 @@ func _smoke_content_update() -> Dictionary:
 	var original_snow := _world.content_snow_particles
 	var original_density := _world.content_forest_density
 	_world.apply_content_settings(updater.settings)
-	var applied := _world.content_snow_particles == 2100 and absf(_world.content_forest_density - 0.95) < 0.001
+	var applied := _world.content_snow_particles == int(expected_data.get("snow_particles", -1)) and absf(_world.content_forest_density - float(expected_data.get("forest_density_scale", -1.0))) < 0.001
 	_world.apply_content_settings({"snow_particles": original_snow, "forest_density_scale": original_density})
-	if not rejected_tamper or not installed or not rejected_replay or reloaded_version != 1 or not malformed_rejected or not applied:
+	var releases := JSON.stringify([
+		{"tag_name": "wrs2-new", "published_at": "2026-02-01T00:00:00Z", "draft": false, "prerelease": false, "assets": [{"name": "WRS2-content-manifest.json"}]},
+		{"tag_name": "wrs2-old", "published_at": "2026-01-01T00:00:00Z", "draft": false, "prerelease": false, "assets": [{"name": "WRS2-content-manifest.json"}]},
+		{"tag_name": "wrs2-evil/other", "published_at": "2027-01-01T00:00:00Z", "draft": false, "prerelease": false, "assets": [{"name": "WRS2-content-manifest.json"}]},
+	])
+	var release_selection := WRS2ContentUpdater.select_release(releases.to_utf8_buffer()) == "wrs2-new"
+	if not rejected_tamper or not installed or not rejected_replay or reloaded_version != expected_version or not malformed_rejected or not applied or not release_selection:
 		_smoke_failures.append("content updater: tamper=%s installed=%s replay=%s reload=%d malformed=%s applied=%s" % [rejected_tamper, installed, rejected_replay, reloaded_version, malformed_rejected, applied])
 	updater.queue_free()
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(test_path))
-	return {"bytes": bytes.size(), "version": reloaded_version, "installed": installed, "tamper_rejected": rejected_tamper, "replay_rejected": rejected_replay, "applied": applied}
+	return {"bytes": bytes.size(), "version": reloaded_version, "installed": installed, "tamper_rejected": rejected_tamper, "replay_rejected": rejected_replay, "applied": applied, "release_selection": release_selection}
 
 
 func _run_smoke() -> void:

@@ -8,8 +8,8 @@ signal update_available(version: int)
 signal update_applied(settings: Dictionary)
 signal update_failed(message: String)
 
-const MANIFEST_URL := "https://github.com/Aleksandr-pro/Nitches/releases/download/wrs2-content/WRS2-content-manifest.json"
-const DATA_PREFIX := "https://github.com/Aleksandr-pro/Nitches/releases/download/wrs2-content/WRS2-content-v"
+const RELEASES_URL := "https://api.github.com/repos/Aleksandr-pro/Nitches/releases?per_page=30"
+const RELEASE_PREFIX := "https://github.com/Aleksandr-pro/Nitches/releases/download/"
 const MAX_BYTES := 65536
 const DEFAULT_SETTINGS := {"schema": 1, "version": 0, "snow_particles": 2400, "forest_density_scale": 1.0}
 var storage_path := "user://wrs2_content.json"
@@ -17,12 +17,13 @@ var settings: Dictionary = DEFAULT_SETTINGS.duplicate()
 var _manifest: Dictionary = {}
 var _request: HTTPRequest
 var _phase := ""
+var _release_tag := ""
 
 func _ready() -> void:
 	_request = HTTPRequest.new()
 	_request.timeout = 15.0
 	_request.max_redirects = 8
-	_request.body_size_limit = MAX_BYTES
+	_request.body_size_limit = 1048576
 	add_child(_request)
 	_request.request_completed.connect(_on_request_completed)
 	load_installed()
@@ -109,11 +110,48 @@ func install_bytes(bytes: PackedByteArray, manifest: Dictionary) -> bool:
 	return true
 
 
+## Select by publication timestamp, not GitHub's commit-date ordering. Only
+## known WRS-2 releases with the manifest qualify; never trust an arbitrary URL
+## from the API response as a download target.
+static func select_release(bytes: PackedByteArray) -> String:
+	if bytes.is_empty() or bytes.size() > 1048576:
+		return ""
+	var parsed: Variant = JSON.parse_string(bytes.get_string_from_utf8())
+	if not parsed is Array:
+		return ""
+	var best := ""
+	var best_date := ""
+	for entry: Variant in parsed:
+		if not entry is Dictionary:
+			continue
+		var item: Dictionary = entry
+		var tag: String = str(item.get("tag_name", ""))
+		var date: String = str(item.get("published_at", ""))
+		if not tag.begins_with("wrs2-") or tag.length() > 100 or bool(item.get("draft", true)) or bool(item.get("prerelease", true)):
+			continue
+		var safe := true
+		for ch in tag:
+			if not "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._".contains(ch):
+				safe = false
+				break
+		if not safe or date.is_empty() or date <= best_date:
+			continue
+		var assets: Variant = item.get("assets", [])
+		if not assets is Array:
+			continue
+		for asset: Variant in assets:
+			if asset is Dictionary and str(asset.get("name", "")) == "WRS2-content-manifest.json":
+				best = tag
+				best_date = date
+				break
+	return best
+
+
 func check_for_update() -> void:
 	if _phase != "":
 		return
-	_phase = "manifest"
-	if _request.request(MANIFEST_URL, ["Cache-Control: no-cache"]) != OK:
+	_phase = "releases"
+	if _request.request(RELEASES_URL, ["Accept: application/vnd.github+json", "Cache-Control: no-cache"]) != OK:
 		_phase = ""
 
 
@@ -121,7 +159,7 @@ func download_update() -> void:
 	if _phase != "" or _manifest.is_empty():
 		return
 	_phase = "data"
-	var url := DATA_PREFIX + str(int(_manifest["version"])) + ".json"
+	var url := RELEASE_PREFIX + _release_tag + "/WRS2-content-v" + str(int(_manifest["version"])) + ".json"
 	if _request.request(url) != OK:
 		_phase = ""
 		update_failed.emit("Не удалось начать скачивание обновления.")
@@ -134,7 +172,13 @@ func _on_request_completed(result: int, code: int, _headers: PackedStringArray, 
 		if phase == "data":
 			update_failed.emit("Не удалось скачать обновление. Проверьте интернет и попробуйте позже.")
 		return
-	if phase == "manifest":
+	if phase == "releases":
+		_release_tag = select_release(body)
+		if not _release_tag.is_empty():
+			_phase = "manifest"
+			if _request.request(RELEASE_PREFIX + _release_tag + "/WRS2-content-manifest.json") != OK:
+				_phase = ""
+	elif phase == "manifest":
 		_manifest = parse_manifest(body)
 		if not _manifest.is_empty() and int(_manifest["version"]) > int(settings["version"]):
 			update_available.emit(int(_manifest["version"]))

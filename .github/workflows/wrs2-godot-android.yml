@@ -524,6 +524,8 @@ jobs:
           set -euo pipefail
           VER=$(grep -m1 'version/name=' winter/export_presets.cfg | sed 's/.*="//; s/"//')
           TAG="wrs2-${VER}-${{ github.run_number }}-${{ github.run_attempt }}"
+          python3 winter/tools/prepare_content_update.py
+          CONTENT_VERSION=$(python3 -c 'import json; print(json.load(open("WRS2-content-manifest.json"))["version"])')
           # The attempt is part of the tag because a re-run keeps the run number:
           # a second attempt used to collide with the release the first attempt
           # had already published, and the build failed at the last step after a
@@ -538,56 +540,12 @@ jobs:
             --notes "Зимняя дорога WRS-2. Постоянные ссылки: APK — https://github.com/${{ github.repository }}/releases/latest/download/WRS2.apk ; Windows — https://github.com/${{ github.repository }}/releases/latest/download/WRS2-windows.zip ; Linux — https://github.com/${{ github.repository }}/releases/latest/download/WRS2-linux.zip" \
             "${{ env.APK_PATH }}" \
             WRS2-windows.zip \
-            WRS2-linux.zip
+            WRS2-linux.zip \
+            WRS2-content-manifest.json \
+            "WRS2-content-v${CONTENT_VERSION}.json"
           REL_ID=$(gh api "repos/${{ github.repository }}/releases?per_page=30" --jq ".[] | select(.tag_name==\"$TAG\" and .draft) | .id" | head -1)
           test -n "$REL_ID"
           gh api -X PATCH "repos/${{ github.repository }}/releases/$REL_ID" -F draft=false
           gh api "repos/${{ github.repository }}/releases?per_page=30" \
             --jq '[.[] | select((.tag_name | startswith("wrs2-")) and .tag_name != "wrs2-content")] | .[3:] | .[].id' \
             | while read -r old; do gh api -X DELETE "repos/${{ github.repository }}/releases/$old" || true; done
-
-  publish-content:
-    name: Publish WRS-2 data update
-    needs: build-wrs2-apk
-    runs-on: ubuntu-latest
-    # Only one publisher at a time, including runs on other branches.
-    concurrency:
-      group: wrs2-content-publisher
-      cancel-in-progress: false
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - name: Publish monotonic content manifest and immutable data
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          trap 'echo "::error title=Content update publisher::Failed at line $LINENO"' ERR
-          python3 winter/tools/prepare_content_update.py
-          VERSION=$(python3 -c 'import json; print(json.load(open("WRS2-content-manifest.json"))["version"])')
-          PAYLOAD="WRS2-content-v${VERSION}.json"
-          if ! gh release view wrs2-content >/dev/null 2>&1; then
-            gh release create wrs2-content --prerelease --target "$GITHUB_SHA" --title "WRS-2 игровые данные" --notes "Небольшие обновления данных WRS-2; Android APK обновляется отдельно."
-          fi
-          # A version is immutable. Never replace it with different bytes: an
-          # interrupted/reordered publication must not invalidate old clients.
-          EXISTING=$(gh release view wrs2-content --json assets --jq ".assets[] | select(.name==\"$PAYLOAD\") | .digest" || true)
-          WANT="sha256:$(sha256sum "$PAYLOAD" | cut -d' ' -f1)"
-          if [ -n "$EXISTING" ]; then
-            test "$EXISTING" = "$WANT" || { echo 'Content version already exists with different bytes; increment version.'; exit 1; }
-          else
-            if ! output=$(gh release upload wrs2-content "$PAYLOAD" 2>&1); then
-              echo "::error title=Content upload failed::$output"
-              exit 1
-            fi
-          fi
-          OLD_VERSION=0
-          if gh release download wrs2-content --pattern WRS2-content-manifest.json --dir /tmp/wrs2-old 2>/dev/null; then
-            OLD_VERSION=$(python3 -c 'import json; print(json.load(open("/tmp/wrs2-old/WRS2-content-manifest.json"))["version"])')
-          fi
-          if [ "$VERSION" -gt "$OLD_VERSION" ]; then
-            gh release upload wrs2-content WRS2-content-manifest.json --clobber
-          else
-            echo "Content version $VERSION is not newer than published $OLD_VERSION; keeping manifest."
-          fi
