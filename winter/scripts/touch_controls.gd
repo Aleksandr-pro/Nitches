@@ -3,20 +3,9 @@ extends Control
 
 ## WRS-2 touch controller and dash overlay.
 ##
-## Layout rules that keep a phone racer drivable while two thumbs are busy:
-##
-##  * STEERING covers the entire lower-left of the screen, not the drawn wheel.
-##    The wheel graphic is small and unobtrusive (it is a readout, not a button);
-##    your thumb can land anywhere in that half and it steers.  This is the fix
-##    for "the wheel does not work": the old zone was measured against the
-##    Control's own `size`, which did not match the viewport, so a large part of
-##    the intended area was dead.
-##  * Steering is RELATIVE: the wheel turns with the thumb's angular travel, so
-##    you can keep your thumb planted and saw back and forth through a corner.
-##  * Throttle and brake are tall bars on the right, so the thumb never has to
-##    aim while the other thumb steers.
-##  * A one-finger drag in the upper part of the screen orbits the camera.
-##  * Every touch is tracked by index: lifting one thumb never drops another.
+## Touch layout: left/right arrow buttons steer; up accelerates and down
+## brakes before engaging reverse. Touch indices let a player hold steering
+## and a pedal simultaneously. Dragging the upper screen orbits the camera.
 
 signal drift_toggled(enabled: bool)
 signal camera_toggled
