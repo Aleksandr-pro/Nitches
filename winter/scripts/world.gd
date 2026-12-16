@@ -110,6 +110,8 @@ var _conifer_mesh: ArrayMesh
 var _sun: DirectionalLight3D
 var _backdrop: MeshInstance3D
 var _snowfall: GPUParticles3D
+var content_snow_particles := 2400
+var content_forest_density := 1.0
 var _env_node: WorldEnvironment
 
 
@@ -119,6 +121,16 @@ func _init() -> void:
 	_rng_terrain.frequency = 0.012
 	_rng_terrain.fractal_octaves = 3
 	_rng_terrain.fractal_gain = 0.5
+
+
+## Data-only content settings. Existing forest chunks keep their trees until
+## streamed out; newly loaded sections use the new density immediately.
+func apply_content_settings(data: Dictionary) -> void:
+	content_snow_particles = int(data.get("snow_particles", 2400))
+	content_forest_density = float(data.get("forest_density_scale", 1.0))
+	if _snowfall != null:
+		_snowfall.amount = maxi(1, content_snow_particles)
+		_snowfall.emitting = content_snow_particles > 0
 
 
 func build() -> void:
@@ -1494,7 +1506,7 @@ func _queue_forest(index: int) -> void:
 	# queue trees when a dense neighbour fades into them.
 	var density: float = maxf(network.tree_density_at(index, 0.5),
 		maxf(network.tree_density_at(index, 0.0), network.tree_density_at(index, 1.0)))
-	var target := ceili(900.0 * density)
+	var target := ceili(900.0 * density * content_forest_density)
 	if target <= 0:
 		return
 	# Deterministic per section: the same index always produces the same forest,
@@ -1736,10 +1748,10 @@ func _build_backdrop() -> void:
 func _build_snowfall() -> void:
 	_snowfall = GPUParticles3D.new()
 	_snowfall.name = "Snowfall"
-	_snowfall.amount = 2400
+	_snowfall.amount = maxi(1, content_snow_particles)
+	_snowfall.emitting = content_snow_particles > 0
 	_snowfall.lifetime = 6.0
 	_snowfall.preprocess = 3.0
-	_snowfall.emitting = true
 	_snowfall.local_coords = false
 	_snowfall.visibility_aabb = AABB(Vector3(-70, -20, -70), Vector3(140, 60, 140))
 	var process := ParticleProcessMaterial.new()

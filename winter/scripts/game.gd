@@ -7,6 +7,7 @@ extends Node3D
 ## audio -> HUD) means a physics step is never fed a camera that has not caught
 ## up, which is what makes a chase camera feel laggy.
 
+const UPDATER_SCRIPT := preload("res://scripts/content_updater.gd")
 const WORLD_SCRIPT := preload("res://scripts/world.gd")
 const VEHICLE_SCRIPT := preload("res://scripts/vehicle.gd")
 const TOUCH_SCRIPT := preload("res://scripts/touch_controls.gd")
@@ -38,6 +39,8 @@ var _smoke_stages: Array[String] = []
 var _smoke_started_msec := 0
 var _smoke_stage := "boot"
 var _car_model: WRS2CarModel
+var _updater: WRS2ContentUpdater
+var _update_dialog: ConfirmationDialog
 
 var _last_surface := ""
 
@@ -45,9 +48,13 @@ var _last_surface := ""
 func _ready() -> void:
 	_smoke_mode = "--native-smoke" in OS.get_cmdline_user_args() or "--wrs2-smoke" in OS.get_cmdline_user_args()
 
+	_updater = UPDATER_SCRIPT.new()
+	_updater.name = "ContentUpdater"
+	add_child(_updater)
 	_enter_stage("world-create")
 	_world = WORLD_SCRIPT.new()
 	_world.name = "World"
+	_world.apply_content_settings(_updater.settings)
 	add_child(_world)
 	_enter_stage("world-build")
 	_world.build()
@@ -84,6 +91,8 @@ func _ready() -> void:
 	_touch.look_released.connect(_on_look_released)
 	add_child(_touch)
 	_camera.set_target(_vehicle)
+	if not _smoke_mode:
+		_setup_updates()
 	if _smoke_mode:
 		_smoke_started_msec = Time.get_ticks_msec()
 		_enter_stage("smoke")
@@ -100,6 +109,60 @@ func _ready() -> void:
 	else:
 		_smoke_stage = "play"
 		print("[wrs2] world ready: road=", _world.get_road_half_width(), " m half width")
+
+
+func _setup_updates() -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = 20
+	add_child(layer)
+	_update_dialog = ConfirmationDialog.new()
+	_update_dialog.title = "Обновление данных"
+	_update_dialog.ok_button_text = "Скачать"
+	_update_dialog.cancel_button_text = "Позже"
+	layer.add_child(_update_dialog)
+	_update_dialog.confirmed.connect(_confirm_content_update)
+	_update_dialog.confirmed.connect(func() -> void: _touch.input_blocked = false)
+	_update_dialog.canceled.connect(func() -> void: _touch.input_blocked = false)
+	_update_dialog.close_requested.connect(func() -> void: _touch.input_blocked = false)
+	_updater.update_available.connect(_show_content_update)
+	_updater.update_applied.connect(_apply_content_update)
+	_updater.update_failed.connect(_show_update_error)
+	# Do not block startup or the driving thread while the network is offline.
+	get_tree().create_timer(2.0).timeout.connect(_updater.check_for_update)
+
+
+var _update_offered := false
+
+func _confirm_content_update() -> void:
+	if _update_offered:
+		_update_offered = false
+		_updater.download_update()
+
+
+func _show_content_update(version: int) -> void:
+	_update_offered = true
+	_update_dialog.ok_button_text = "Скачать"
+	_touch.force_release_all()
+	_touch.input_blocked = true
+	_update_dialog.dialog_text = "Доступно обновление данных игры №%d. Скачать сейчас?" % version
+	_update_dialog.popup_centered(Vector2i(520, 220))
+
+
+func _apply_content_update(data: Dictionary) -> void:
+	_world.apply_content_settings(data)
+	_touch.force_release_all()
+	_touch.input_blocked = true
+	_update_dialog.dialog_text = "Обновление данных установлено. Новый лес появится по мере загрузки дороги."
+	_update_dialog.ok_button_text = "Хорошо"
+	_update_dialog.popup_centered(Vector2i(520, 220))
+
+
+func _show_update_error(message: String) -> void:
+	_touch.force_release_all()
+	_touch.input_blocked = true
+	_update_dialog.dialog_text = message
+	_update_dialog.ok_button_text = "Хорошо"
+	_update_dialog.popup_centered(Vector2i(520, 220))
 
 
 ## Centroid of every primitive using `material_name`, in the model's local space.
@@ -951,12 +1014,50 @@ func _smoke_reverse() -> Dictionary:
 	return {"minimum_speed_mps": min_speed, "arrow_multitouch": true}
 
 
+## No Internet or shared user settings in CI: exercise the exact validator,
+## hash check, atomic install, reload and rejection path on a temporary file.
+func _smoke_content_update() -> Dictionary:
+	var test_path := "user://wrs2_content_smoke.json"
+	if FileAccess.file_exists(test_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(test_path))
+	var updater := UPDATER_SCRIPT.new()
+	updater.storage_path = test_path
+	add_child(updater)
+	var bytes := FileAccess.get_file_as_bytes("res://content/wrs2-content.json")
+	var hash := HashingContext.new()
+	hash.start(HashingContext.HASH_SHA256)
+	hash.update(bytes)
+	var digest := hash.finish().hex_encode()
+	var manifest_text := JSON.stringify({"schema": 1, "version": 1, "sha256": digest})
+	var manifest := WRS2ContentUpdater.parse_manifest(manifest_text.to_utf8_buffer())
+	var bad_manifest := manifest.duplicate()
+	bad_manifest["sha256"] = "0".repeat(64)
+	var rejected_tamper := not updater.install_bytes(bytes, bad_manifest)
+	var installed := updater.install_bytes(bytes, manifest)
+	var rejected_replay := not updater.install_bytes(bytes, manifest)
+	updater.load_installed()
+	var reloaded_version := int(updater.settings["version"])
+	var malformed_rejected := WRS2ContentUpdater.parse_settings("not-json".to_utf8_buffer()).is_empty()
+	var original_snow := _world.content_snow_particles
+	var original_density := _world.content_forest_density
+	_world.apply_content_settings(updater.settings)
+	var applied := _world.content_snow_particles == 2100 and absf(_world.content_forest_density - 0.95) < 0.001
+	_world.apply_content_settings({"snow_particles": original_snow, "forest_density_scale": original_density})
+	if not rejected_tamper or not installed or not rejected_replay or reloaded_version != 1 or not malformed_rejected or not applied:
+		_smoke_failures.append("content updater: tamper=%s installed=%s replay=%s reload=%d malformed=%s applied=%s" % [rejected_tamper, installed, rejected_replay, reloaded_version, malformed_rejected, applied])
+	updater.queue_free()
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(test_path))
+	return {"bytes": bytes.size(), "version": reloaded_version, "installed": installed, "tamper_rejected": rejected_tamper, "replay_rejected": rejected_replay, "applied": applied}
+
+
 func _run_smoke() -> void:
 	# The world built its first sections and queued their forests; let the queue
 	# drain before measuring anything, or every later stage runs behind a backlog
 	# that belongs to the spawn point.
 	await _settle_scenery()
 
+	_enter_stage("check-content-update")
+	var content_update_report := _smoke_content_update()
 	_enter_stage("check-world")
 	# 1. The world is now a ring of streamed sections, so "does it exist" means
 	#    "are the sections around the car loaded, and does the road network keep
@@ -1434,6 +1535,7 @@ func _run_smoke() -> void:
 		"travelled_m": travelled,
 		"worst_road_offset_m": worst_offset,
 		"route": _route_report,
+		"content_update": content_update_report,
 		"terrain": terrain_report,
 		"offroad_car": offroad_car_report,
 		"reverse": reverse_report,
@@ -1460,7 +1562,7 @@ func _run_smoke() -> void:
 	# tree does not. The stage list makes "it ran to the end" a property of the
 	# report instead of something to be read out of a truncated log.
 	const REQUIRED_STAGES: Array[String] = [
-		"check-world", "check-car", "check-surfaces", "check-physics",
+		"check-content-update", "check-world", "check-car", "check-surfaces", "check-physics",
 		"check-ground", "check-suspension", "check-route", "check-terrain", "check-steering",
 		"check-ruts", "check-memory", "check-reverse", "check-offroad-car", "check-drift", "check-camera-audio",
 	]

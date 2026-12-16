@@ -24,6 +24,8 @@ const MAX_WHEEL_ANGLE := 2.2
 ## steering wheel bolted to the glass.
 const WHEEL_RADIUS_FRACTION := 0.135
 
+var input_blocked := false
+
 var _throttle := 0.0
 var _brake := 0.0
 var _steer := 0.0
@@ -177,6 +179,8 @@ func force_release_all() -> void:
 # Touch handling: classified once on press, then tracked by index
 # --------------------------------------------------------------------------
 func _input(event: InputEvent) -> void:
+	if input_blocked:
+		return
 	var touch := event as InputEventScreenTouch
 	if touch != null:
 		_handle_touch(touch)
