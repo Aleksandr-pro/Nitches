@@ -1302,6 +1302,7 @@ func _run_smoke() -> void:
 		"travelled_m": travelled,
 		"worst_road_offset_m": worst_offset,
 		"route": _route_report,
+		"visual_wheel_contact": {"grounded": visual_errors.size(), "worst_error_m": visual_worst},
 		"memory": _memory_report,
 		"frame": _frame_report(),
 		"peak_speed_kmh": peak_speed * 3.6,
