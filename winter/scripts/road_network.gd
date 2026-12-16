@@ -296,6 +296,22 @@ func biome_for_section(index: int) -> int:
 	return BIOME_PATTERN[slot]
 
 
+## Tree density fades over 400 m centered on each section boundary. Unlike the
+## surface/road width, this is purely scenery and cannot change wheel physics.
+## Fraction is the distance through this section in [0, 1].
+func tree_density_at(index: int, fraction: float) -> float:
+	var current: float = BIOME_TREE_DENSITY[biome_for_section(index)]
+	var t := clampf(fraction, 0.0, 1.0)
+	var transition := 200.0 / SECTION_LENGTH
+	if t < transition:
+		var previous: float = BIOME_TREE_DENSITY[biome_for_section(index - 1)]
+		return lerpf(previous, current, smoothstep(0.0, 1.0, 0.5 + t / (2.0 * transition)))
+	if t > 1.0 - transition:
+		var following: float = BIOME_TREE_DENSITY[biome_for_section(index + 1)]
+		return lerpf(current, following, smoothstep(0.0, 1.0, (t - (1.0 - transition)) / (2.0 * transition)))
+	return current
+
+
 func half_width_for_section(index: int) -> float:
 	return BIOME_HALF_WIDTH[biome_for_section(index)]
 

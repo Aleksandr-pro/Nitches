@@ -866,6 +866,18 @@ func _run_smoke() -> void:
 		if trees < 100:
 			_smoke_failures.append("section 0 has %d trees, expected a forest" % trees)
 
+	# Test the actual density function across both positive and negative section
+	# boundaries, including the midpoint and both ends of the 400 m fade.
+	for i in range(-13, 14):
+		var left: float = _world.network.BIOME_TREE_DENSITY[_world.network.biome_for_section(i)]
+		var right: float = _world.network.BIOME_TREE_DENSITY[_world.network.biome_for_section(i + 1)]
+		var before: float = _world.network.tree_density_at(i, 1.0)
+		var after: float = _world.network.tree_density_at(i + 1, 0.0)
+		if absf(before - after) > 0.00001 or absf(before - (left + right) * 0.5) > 0.00001:
+			_smoke_failures.append("tree density discontinuity at section %d" % i)
+		if absf(_world.network.tree_density_at(i, 2.0 / 3.0) - left) > 0.00001 or absf(_world.network.tree_density_at(i + 1, 1.0 / 3.0) - right) > 0.00001:
+			_smoke_failures.append("tree density fade endpoint incorrect at section %d" % i)
+
 	# The endless claim, checked where it matters: the network must answer for
 	# sections 60 km in each direction, and those answers must be finite.
 	var far_distances: Array[float] = []

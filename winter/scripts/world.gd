@@ -1493,8 +1493,13 @@ var forest_chunks_built := 0
 func _queue_forest(index: int) -> void:
 	if not _forests_enabled:
 		return
-	var density: float = network.BIOME_TREE_DENSITY[network.biome_for_section(index)]
-	var target := int(900.0 * density)
+	# Sample from the maximum possible density in this section, then thin each
+	# candidate by its local blended density. Adjacent sparse sections must also
+	# queue trees when a dense neighbour fades into them.
+	var density: float = maxf(network.BIOME_TREE_DENSITY[network.biome_for_section(index)],
+		maxf(network.BIOME_TREE_DENSITY[network.biome_for_section(index - 1)],
+			network.BIOME_TREE_DENSITY[network.biome_for_section(index + 1)]))
+	var target := ceili(900.0 * density)
 	if target <= 0:
 		return
 	# Deterministic per section: the same index always produces the same forest,
@@ -1508,6 +1513,7 @@ func _queue_forest(index: int) -> void:
 		"index": index,
 		"next": 0,
 		"target": target,
+		"density": density,
 		"rng": rng,
 	})
 
@@ -1557,9 +1563,12 @@ func _build_forest_chunk(job: Dictionary, root: Node3D, index: int) -> void:
 	var colors := PackedColorArray()
 	colors.resize(count)
 	var last := float(points.size() - 1)
+	var accepted := 0
 	for n in count:
 		var roll := rng.randf()
 		var along := fposmod(roll * 13.37 + rng.randf() * 0.9, 1.0) * last
+		if rng.randf() * float(job["density"]) > network.tree_density_at(index, along / last):
+			continue
 		var low := int(floor(along))
 		var high := mini(low + 1, points.size() - 1)
 		var t := along - float(low)
@@ -1585,7 +1594,7 @@ func _build_forest_chunk(job: Dictionary, root: Node3D, index: int) -> void:
 		# Cursor is local to the chunk: the buffer holds only these trees, while
 		# `i` counts from the start of the section. Writing at i * 12 ran off the
 		# end of every chunk after the first.
-		var cursor := n * 12
+		var cursor := accepted * 12
 		# Basis: three rows of three, each followed by its origin.
 		buffer[cursor] = cr
 		buffer[cursor + 1] = 0.0
@@ -1599,15 +1608,20 @@ func _build_forest_chunk(job: Dictionary, root: Node3D, index: int) -> void:
 		buffer[cursor + 9] = 0.0
 		buffer[cursor + 10] = cr
 		buffer[cursor + 11] = spot.z
-		colors[n] = Color(
+		colors[accepted] = Color(
 			0.82 + 0.18 * fposmod(roll * 3.31, 1.0),
 			0.82 + 0.18 * fposmod(roll * 5.77, 1.0),
 			0.82 + 0.18 * fposmod(roll * 11.3, 1.0))
+		accepted += 1
 	job["next"] = next + count
+	if accepted == 0:
+		return
+	buffer.resize(accepted * 12)
+	colors.resize(accepted)
 	var multimesh := MultiMesh.new()
 	multimesh.transform_format = MultiMesh.TRANSFORM_3D
 	multimesh.mesh = _conifer_mesh
-	multimesh.instance_count = count
+	multimesh.instance_count = accepted
 	multimesh.use_colors = true
 	multimesh.buffer = buffer
 	multimesh.color_array = colors
