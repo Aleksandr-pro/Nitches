@@ -853,14 +853,16 @@ func _smoke_terrain() -> Dictionary:
 			var heading: float = point["heading"]
 			var normal := Vector3(cos(heading), 0.0, -sin(heading))
 			for offset: float in [-130.0, -75.0, -35.0, -12.0, 12.0, 35.0, 75.0, 130.0]:
-				var origin := centre + normal * offset + Vector3.UP * 200.0
+				# Avoid casting exactly on a shared triangle-row edge.
+				var tangent := Vector3(sin(heading), 0.0, cos(heading))
+				var origin := centre + tangent * 0.37 + normal * offset + Vector3.UP * 200.0
 				var query := PhysicsRayQueryParameters3D.create(origin, origin - Vector3.UP * 400.0, 1, [_vehicle.get_rid()])
 				var hit := space.intersect_ray(query)
 				samples += 1
 				if hit.is_empty() or not String((hit["collider"] as Node).name).begins_with("TerrainBody"):
 					misses += 1
 					if examples.size() < 4:
-						examples.append("section=%d step=%d offset=%.0f" % [section, step, offset])
+						examples.append("section=%d step=%d offset=%.0f hit=%s" % [section, step, offset, str(hit.get("collider", "none"))])
 	_world.update_streaming(_vehicle.global_position)
 	_world.set_forest_drain(true)
 	if misses > 0:

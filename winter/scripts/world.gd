@@ -1259,13 +1259,8 @@ func terrain_height_at(centre: Vector3, heading: float, half_width: float,
 ## One row of terrain vertices across the road, at one of the grid's station
 ## lists.
 ##
-## The visual strip is 21 stations wide and the collider only covers the middle
-## 15 of them, so the two CANNOT be built from one pass: the collider's stations
-## include -60 and 60, which the visible grid does not have, and the visible grid
-## reaches 150 m where there is no collision. They are built by the same function
-## instead - one place where a terrain vertex, its x, its y and its z are
-## decided - so there is no second description of the ground to drift from the
-## first.
+## Both the visible terrain and collision use these exact same vertex rows
+## across the full visible 150 m, not a narrower collider.
 func _terrain_row(centre: Vector3, heading: float, half_width: float,
 		offsets: Array[float]) -> PackedVector3Array:
 	var normal := Vector3(cos(heading), 0.0, -sin(heading))
@@ -1290,10 +1285,8 @@ func _build_terrain(root: Node3D, index: int) -> void:
 	verts.resize((points.size() - 1) * (stations - 1) * 6)
 	var cursor := 0
 	var previous := PackedVector3Array()
-	# Collision from the same vertices, wherever the car can reach: the shoulder
-	# and a little beyond. A hull for the full 300 m strip would triple the cost
-	# for ground nobody drives on. Out to 60 m - those outer stations are what
-	# stops a car that leaves the road at 100 km/h.
+	# Collision uses every visible station, so hills cannot be seen without ground
+	# beneath them. The row itself is shared with the mesh rather than resampled.
 	#
 	# Built here, in the same row loop, not in a second pass: it used to be a
 	# separate loop that evaluated the terrain profile fifteen more times per row
