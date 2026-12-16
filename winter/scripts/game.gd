@@ -845,6 +845,9 @@ func _smoke_terrain() -> Dictionary:
 	_world.set_forest_drain(false)
 	for section: int in [0, 2, 4, 7, 9]:
 		_world.ensure_section_loaded(section)
+		# Wide strips near the last station can overlap the next section when
+		# the road bends; that neighbour must be loaded before testing the seam.
+		_world.ensure_section_loaded(section + 1)
 		await get_tree().physics_frame
 		var points := _world.network.section_points(section)
 		for step: int in [1, 30, 59]:
