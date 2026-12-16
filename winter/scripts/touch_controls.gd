@@ -43,6 +43,10 @@ var _drift_mode := false
 var _steer_sensitivity := 1.0
 var _steer_deadzone := 0.04
 
+var _left_touch := -1
+var _right_touch := -1
+var _left_rect := Rect2()
+var _right_rect := Rect2()
 var _steer_touch := -1
 var _throttle_touch := -1
 var _brake_touch := -1
@@ -105,6 +109,11 @@ func _layout() -> void:
 		safe_x + _wheel_radius + viewport.x * 0.012,
 		viewport.y - safe_y - _wheel_radius)
 
+	# Two separate touch targets for steering; either can be held alongside a pedal.
+	var arrow_size := minf(viewport.y * 0.19, viewport.x * 0.14)
+	_left_rect = Rect2(safe_x, viewport.y - safe_y - arrow_size, arrow_size, arrow_size)
+	_right_rect = Rect2(safe_x + arrow_size + 12.0, viewport.y - safe_y - arrow_size, arrow_size, arrow_size)
+
 	# Pedals: tall bars on the right, sized by height so they work in any aspect.
 	var pedal_width := minf(viewport.x * 0.135, 118.0)
 	var pedal_height := minf(viewport.y * 0.46, 320.0)
@@ -129,13 +138,9 @@ func _layout() -> void:
 
 
 func _process(delta: float) -> void:
-	# The wheel springs back to centre when the thumb lifts, like a real rack.
-	if _steer_touch < 0:
-		_wheel_angle = lerpf(_wheel_angle, 0.0, clampf(delta * 7.0, 0.0, 1.0))
-		var steer_ratio := _wheel_angle / MAX_WHEEL_ANGLE * _steer_sensitivity
-		_steer = move_toward(_steer, clampf(steer_ratio, -1.0, 1.0), delta * 6.0)
-		if absf(_steer) < _steer_deadzone:
-			_steer = 0.0
+	var target := float(int(_right_touch >= 0) - int(_left_touch >= 0))
+	_steer = move_toward(_steer, target, delta * 7.0)
+	_wheel_angle = _steer * MAX_WHEEL_ANGLE
 	queue_redraw()
 
 
@@ -167,6 +172,8 @@ func set_steer_deadzone(value: float) -> void:
 
 
 func force_release_all() -> void:
+	_left_touch = -1
+	_right_touch = -1
 	_steer_touch = -1
 	_throttle_touch = -1
 	_brake_touch = -1
@@ -220,16 +227,17 @@ func _handle_touch(event: InputEventScreenTouch) -> void:
 		_brake = 1.0
 		return
 
-	# Steering: the whole lower-left, measured against the VIEWPORT.
-	var viewport := _viewport_size()
-	if position.x < viewport.x * STEER_ZONE_WIDTH and position.y > viewport.y * CONTROL_ZONE_TOP:
+	if _left_rect.has_point(position):
+		_left_touch = event.index
 		steer_touches += 1
-		_steer_touch = event.index
-		# Grab where the thumb landed. The angle is only used as a delta
-		# reference, so the car never jumps when you touch down off-centre.
-		_wheel_grab_angle = (position - _wheel_center).angle()
+		_steer = -1.0
 		return
-
+	if _right_rect.has_point(position):
+		_right_touch = event.index
+		steer_touches += 1
+		_steer = 1.0
+		return
+	var viewport := _viewport_size()
 	# Anywhere else in the upper screen: look around.
 	if position.y <= viewport.y * CONTROL_ZONE_TOP:
 		_look_touch = event.index
@@ -237,7 +245,11 @@ func _handle_touch(event: InputEventScreenTouch) -> void:
 
 
 func _release(index: int) -> void:
-	if index == _steer_touch:
+	if index == _left_touch:
+		_left_touch = -1
+	elif index == _right_touch:
+		_right_touch = -1
+	elif index == _steer_touch:
 		_steer_touch = -1
 	elif index == _throttle_touch:
 		_throttle_touch = -1
@@ -283,7 +295,8 @@ func apply_keyboard(throttle: float, brake: float, steer: float, handbrake: bool
 # --------------------------------------------------------------------------
 func _draw() -> void:
 	_draw_cluster()
-	_draw_wheel()
+	_draw_steer_arrow(_left_rect, false, _left_touch >= 0)
+	_draw_steer_arrow(_right_rect, true, _right_touch >= 0)
 	_draw_pedal(_throttle_rect, Color(0.16, 0.78, 0.46), _throttle, true)
 	_draw_pedal(_brake_rect, Color(0.90, 0.28, 0.24), _brake, false)
 	_draw_round(_drift_rect, Color(0.99, 0.72, 0.15), _drift_mode)
@@ -363,6 +376,28 @@ func _surface_color() -> Color:
 			return Color(0.88, 0.91, 0.95)
 		_:
 			return Color(0.94, 0.98, 1.0)
+
+
+func _draw_steer_arrow(rect: Rect2, right: bool, active: bool) -> void:
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.4, 0.62, 0.85, 0.58 if active else 0.32)
+	style.set_corner_radius_all(int(rect.size.x * 0.22))
+	draw_style_box(style, rect)
+	var center := rect.get_center()
+	var direction := 1.0 if right else -1.0
+	var tip := center + Vector2(direction * rect.size.x * 0.22, 0.0)
+	var tail_x := center.x - direction * rect.size.x * 0.12
+	var color := Color(1, 1, 1, 0.95)
+	draw_line(tip, Vector2(tail_x, center.y - rect.size.y * 0.20), color, rect.size.x * 0.075, true)
+	draw_line(tip, Vector2(tail_x, center.y + rect.size.y * 0.20), color, rect.size.x * 0.075, true)
+
+
+## Public button geometry allows the same touch path to be exercised in CI.
+func steering_button_center(right: bool) -> Vector2:
+	return _right_rect.get_center() if right else _left_rect.get_center()
+
+func pedal_center(forward: bool) -> Vector2:
+	return _throttle_rect.get_center() if forward else _brake_rect.get_center()
 
 
 func _draw_wheel() -> void:

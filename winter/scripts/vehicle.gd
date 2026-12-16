@@ -421,7 +421,16 @@ static func grip_for_surface(surface: String) -> Vector2:
 # --------------------------------------------------------------------------
 # Main physics step
 # --------------------------------------------------------------------------
+var _reverse_drive := false
+
 func _physics_process(delta: float) -> void:
+	# Down/brake stops forward motion first, then becomes reverse throttle. Once
+	# engaged it stays engaged at any reverse speed until the button is released.
+	var signed_speed := linear_velocity.dot(-global_transform.basis.z)
+	if _brake < 0.05 or _throttle > 0.05:
+		_reverse_drive = false
+	elif signed_speed < 0.8:
+		_reverse_drive = true
 	_update_drivetrain(delta)
 
 	var basis := global_transform.basis
@@ -684,10 +693,11 @@ func _apply_tyre_forces(delta: float, forward: Vector3, up: Vector3,
 				tc_limit = 0.42
 			elif mu < 0.60:
 				tc_limit = 0.30
-			if slip > tc_limit:
-				var over := clampf((slip - tc_limit) / 0.85, 0.0, 1.0)
+			var driven_slip := -slip if _reverse_drive else slip
+			if driven_slip > tc_limit:
+				var over := clampf((driven_slip - tc_limit) / 0.85, 0.0, 1.0)
 				drive_torque *= 1.0 - over * 0.94
-		var brake_torque := _brake * MAX_BRAKE_TORQUE
+		var brake_torque := (0.0 if _reverse_drive else _brake) * MAX_BRAKE_TORQUE
 		# ABS: a locked wheel produces almost no lateral grip, so the car goes
 		# straight on. Release some brake torque when the wheel stops turning.
 		if slip < -0.55:
@@ -789,18 +799,17 @@ func _drive_split() -> PackedFloat32Array:
 
 ## Crank torque after the gearbox, at the wheels.
 func _wheel_drive_torque() -> float:
-	if _throttle <= 0.001:
+	var pedal := _brake if _reverse_drive else _throttle
+	if pedal <= 0.001:
 		return 0.0
-	# Reverse: hold the brake at a standstill and the box engages reverse.
-	var ratio: float = GEAR_RATIOS[_gear - 1]
-	var reverse := _speed_mps > -0.8 and _brake > 0.55 and _throttle < 0.05
-	var direction := -1.0 if reverse else 1.0
+	var ratio: float = GEAR_RATIOS[0] if _reverse_drive else GEAR_RATIOS[_gear - 1]
+	var direction := -1.0 if _reverse_drive else 1.0
 	# DRIVETRAIN_EFFICIENCY is a multiplier on TORQUE, and the tyre's reaction
 	# is subtracted from the same wheel. Any efficiency below 1 therefore shows
 	# up as a wheel that can never hold the demanded slip: the wheel spins, the
 	# tyre gives peak force, and the car crawls. Real driveline loss belongs in
 	# the engine's output, not in a permanent torque mismatch.
-	var torque := _engine_torque() * _throttle * ratio * FINAL_DRIVE
+	var torque := _engine_torque() * pedal * ratio * FINAL_DRIVE
 	return torque * direction
 
 

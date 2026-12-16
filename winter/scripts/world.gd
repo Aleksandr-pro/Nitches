@@ -1239,18 +1239,21 @@ func terrain_height_at(centre: Vector3, heading: float, half_width: float,
 		offset: float) -> float:
 	var normal := Vector3(cos(heading), 0.0, -sin(heading))
 	var distance := absf(offset)
+	# A recessed centre avoids z-fighting with the road; outside its edge the
+	# terrain rises continuously, rather than the old 2.3 m cliff/trench.
 	var bank_start := half_width + SHOULDER_WIDTH
+	var road_edge := centre.y - 0.028 * half_width
+	var under := centre.y - 0.65
+	var shoulder := lerpf(under, road_edge - 0.05,
+		smoothstep(half_width - 0.5, bank_start, distance))
 	if distance <= bank_start:
-		# Under the carriageway: sunk below the ribbon, which has its own
-		# collider. This is what stops the terrain pushing through the tarmac.
-		return centre.y - 1.15
+		return shoulder
 	var bank := smoothstep(bank_start, bank_start + 55.0, distance) * 30.0
 	var wall := smoothstep(70.0, 185.0, distance) * 95.0
 	var sample := centre + normal * offset
 	var detail := _rng_terrain.get_noise_2d(sample.x, sample.z) * 4.5
 	detail *= smoothstep(bank_start + 1.0, bank_start + 22.0, distance)
-	var lip := 0.55 * (1.0 - smoothstep(bank_start, bank_start + 8.0, distance))
-	return centre.y + bank + wall + detail + lip + 1.15
+	return road_edge - 0.05 + bank + wall + detail
 
 
 ## One row of terrain vertices across the road, at one of the grid's station
@@ -1297,10 +1300,9 @@ func _build_terrain(root: Node3D, index: int) -> void:
 	# for numbers this loop had already computed. One row, one profile, one set of
 	# numbers - the collider cannot disagree with the mesh because it is the same
 	# arithmetic on the same line.
-	var near_stations: Array[float] = [
-		-60.0, -44.0, -31.0, -21.0, -14.0, -9.0, -5.5, 0.0,
-		5.5, 9.0, 14.0, 21.0, 31.0, 44.0, 60.0,
-	]
+	# Visible ground and collision use identical rows all the way to 150 m;
+	# the previous 60 m collision cutoff let cars fall through visible hills.
+	var near_stations: Array[float] = TERRAIN_STATIONS
 	var near_count := near_stations.size()
 	var faces := PackedVector3Array()
 	faces.resize((points.size() - 1) * (near_count - 1) * 6)
@@ -1312,7 +1314,7 @@ func _build_terrain(root: Node3D, index: int) -> void:
 		var heading: float = point["heading"]
 		var half_width: float = point["half_width"]
 		var current := _terrain_row(centre, heading, half_width, TERRAIN_STATIONS)
-		var row := _terrain_row(centre, heading, half_width, near_stations)
+		var row := current
 		if previous_row.size() > 0:
 			for station_index in near_count - 1:
 				var a := previous_row[station_index]

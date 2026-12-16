@@ -828,6 +828,83 @@ func _enter_stage(name: String) -> void:
 	print("[wrs2-smoke] stage %s t=%.1fs" % [name, elapsed])
 
 
+func _smoke_touch(index: int, pos: Vector2, pressed: bool) -> void:
+	var event := InputEventScreenTouch.new()
+	event.index = index
+	event.position = pos
+	event.pressed = pressed
+	_touch._handle_touch(event)
+
+
+## Cast onto the actual TerrainBody well beyond the previous 60 m cutoff.
+func _smoke_terrain() -> Dictionary:
+	var samples := 0
+	var misses := 0
+	var examples: Array[String] = []
+	var space := get_world_3d().direct_space_state
+	_world.set_forest_drain(false)
+	for section: int in [0, 2, 4, 7, 9]:
+		_world.ensure_section_loaded(section)
+		await get_tree().physics_frame
+		var points := _world.network.section_points(section)
+		for step: int in [1, 30, 59]:
+			var point: Dictionary = points[step]
+			var centre: Vector3 = point["pos"]
+			var heading: float = point["heading"]
+			var normal := Vector3(cos(heading), 0.0, -sin(heading))
+			for offset: float in [-130.0, -75.0, -35.0, -12.0, 12.0, 35.0, 75.0, 130.0]:
+				var origin := centre + normal * offset + Vector3.UP * 200.0
+				var query := PhysicsRayQueryParameters3D.create(origin, origin - Vector3.UP * 400.0, 1, [_vehicle.get_rid()])
+				var hit := space.intersect_ray(query)
+				samples += 1
+				if hit.is_empty() or not String((hit["collider"] as Node).name).begins_with("TerrainBody"):
+					misses += 1
+					if examples.size() < 4:
+						examples.append("section=%d step=%d offset=%.0f" % [section, step, offset])
+	_world.update_streaming(_vehicle.global_position)
+	_world.set_forest_drain(true)
+	if misses > 0:
+		_smoke_failures.append("off-road terrain: %d missing contacts: %s" % [misses, str(examples)])
+	return {"samples": samples, "misses": misses, "max_offset_m": 130}
+
+
+## Use real screen-touch events to hold down/brake, then let physics move the car.
+func _smoke_reverse() -> Dictionary:
+	_touch.force_release_all()
+	var left := _touch.steering_button_center(false)
+	var right := _touch.steering_button_center(true)
+	var down := _touch.pedal_center(false)
+	_smoke_touch(31, left, true)
+	_smoke_touch(32, down, true)
+	var state := _touch.get_input_state()
+	if float(state["steer"]) >= -0.5 or float(state["brake"]) < 0.9:
+		_smoke_failures.append("left arrow and down pedal did not work simultaneously")
+	_smoke_touch(31, left, false)
+	_smoke_touch(33, right, true)
+	state = _touch.get_input_state()
+	if float(state["steer"]) <= 0.5 or float(state["brake"]) < 0.9:
+		_smoke_failures.append("right arrow and down pedal did not work simultaneously")
+	_smoke_touch(33, right, false)
+	_touch.force_release_all()
+	_vehicle.reset_to(_world.spawn_transform(0, 5))
+	_world.update_streaming(_vehicle.global_position)
+	for i in 90:
+		await get_tree().physics_frame
+	_smoke_touch(32, down, true)
+	var min_speed := 0.0
+	for i in 240:
+		var input := _touch.get_input_state()
+		_vehicle.set_input(float(input["throttle"]), float(input["brake"]), 0.0, false)
+		await get_tree().physics_frame
+		min_speed = minf(min_speed, float(_vehicle.get_drive_state()["speed_mps"]))
+	_smoke_touch(32, down, false)
+	_vehicle.set_input(0.0, 0.0, 0.0, false)
+	if min_speed > -1.0:
+		_smoke_failures.append("reverse did not move backwards: %.2f m/s" % min_speed)
+	_vehicle.reset_to(_world.spawn_transform(0, 5))
+	return {"minimum_speed_mps": min_speed, "arrow_multitouch": true}
+
+
 func _run_smoke() -> void:
 	# The world built its first sections and queued their forests; let the queue
 	# drain before measuring anything, or every later stage runs behind a backlog
@@ -1207,6 +1284,9 @@ func _run_smoke() -> void:
 	# Put the car back on the road where the probe left the streaming state.
 	_world.update_streaming(_vehicle.global_position)
 
+	_enter_stage("check-terrain")
+	var terrain_report := await _smoke_terrain()
+
 	_enter_stage("check-steering")
 	# 5. Steering must change the car's heading through the tyre model.  The
 	#    previous build could not be steered at all on a phone, so proving that
@@ -1236,6 +1316,9 @@ func _run_smoke() -> void:
 	# ------------------------------------------------------------------
 	_enter_stage("check-memory")
 	await _smoke_memory()
+
+	_enter_stage("check-reverse")
+	var reverse_report := await _smoke_reverse()
 
 	_enter_stage("check-drift")
 	# 6. Drift mode must be reachable from the HUD and reach the car.
@@ -1302,6 +1385,8 @@ func _run_smoke() -> void:
 		"travelled_m": travelled,
 		"worst_road_offset_m": worst_offset,
 		"route": _route_report,
+		"terrain": terrain_report,
+		"reverse": reverse_report,
 		"visual_wheel_contact": {"grounded": visual_errors.size(), "worst_error_m": visual_worst},
 		"memory": _memory_report,
 		"frame": _frame_report(),
@@ -1326,8 +1411,8 @@ func _run_smoke() -> void:
 	# report instead of something to be read out of a truncated log.
 	const REQUIRED_STAGES: Array[String] = [
 		"check-world", "check-car", "check-surfaces", "check-physics",
-		"check-ground", "check-suspension", "check-route", "check-steering",
-		"check-ruts", "check-memory", "check-drift", "check-camera-audio",
+		"check-ground", "check-suspension", "check-route", "check-terrain", "check-steering",
+		"check-ruts", "check-memory", "check-reverse", "check-drift", "check-camera-audio",
 	]
 	for stage in REQUIRED_STAGES:
 		if not _smoke_stages.has(stage):
