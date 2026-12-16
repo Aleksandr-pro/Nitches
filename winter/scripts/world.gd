@@ -910,7 +910,7 @@ func _build_environment() -> void:
 ## extra station here is paid for twice, and a tenth row that no groove, ridge or
 ## crown needs costs build time and buys nothing the eye can find.
 const LANE_STATIONS: Array[float] = [
-	-1.0, -1.0, -0.675, -0.5, 0.0, 0.5, 0.675, 1.0,
+	-1.0, -1.0, -0.675, -0.5, 0.0, 0.5, 0.675, 1.0, 1.0,
 ]
 
 
@@ -980,7 +980,7 @@ func _build_road(root: Node3D, index: int) -> void:
 				key = 4
 				# The shoulder is the ploughed bank: it has no ruts, and it
 				# stands 30 cm proud of the carriageway.
-				lift = -0.028 * absf(offset) + 0.30
+				lift = -0.028 * absf(offset) + 0.025
 			current[station_index] = centre + normal * offset + Vector3.UP * lift
 			surfaces[station_index] = key
 		for station_index in station_count:
@@ -1105,7 +1105,7 @@ func _build_road_collision(root: Node3D, index: int) -> void:
 				var lift := network.surface_offset_grooved(
 					biome, offset, half_width, grooves, float(point["rut_depth"]))
 				if station_index == 0 or station_index == station_count - 1:
-					lift = -0.028 * absf(offset) + 0.30
+					lift = -0.028 * absf(offset) + 0.025
 				current[station_index] = Vector3(
 					centre.x + normal.x * offset,
 					centre.y + lift,
@@ -1256,8 +1256,11 @@ func terrain_height_at(centre: Vector3, heading: float, half_width: float,
 	var bank_start := half_width + SHOULDER_WIDTH
 	var road_edge := centre.y - 0.028 * half_width
 	var under := centre.y - 0.65
-	var shoulder := lerpf(under, road_edge - 0.05,
-		smoothstep(half_width - 0.5, bank_start, distance))
+	# Raise the terrain to the road edge over the last 0.6 m underneath the
+	# road, then keep the shoulder level for two metres: the wheel can climb
+	# back without hitting the old buried 65 cm vertical face.
+	var shoulder := lerpf(under, road_edge - 0.02,
+		smoothstep(half_width - 0.6, half_width, distance))
 	if distance <= bank_start:
 		return shoulder
 	var bank := smoothstep(bank_start, bank_start + 55.0, distance) * 30.0
@@ -1265,7 +1268,7 @@ func terrain_height_at(centre: Vector3, heading: float, half_width: float,
 	var sample := centre + normal * offset
 	var detail := _rng_terrain.get_noise_2d(sample.x, sample.z) * 4.5
 	detail *= smoothstep(bank_start + 1.0, bank_start + 22.0, distance)
-	return road_edge - 0.05 + bank + wall + detail
+	return road_edge - 0.02 + bank + wall + detail
 
 
 ## One row of terrain vertices across the road, at one of the grid's station
@@ -1286,16 +1289,29 @@ func _terrain_row(centre: Vector3, heading: float, half_width: float,
 	return row
 
 
+## Explicit road-edge stations ensure visual and collision meshes actually
+## interpolate to the road edge, for every changing biome width.
+func _terrain_offsets(half_width: float) -> Array[float]:
+	return [-150.0, -115.0, -86.0, -62.0, -44.0, -31.0, -21.0, -14.0, -9.0,
+		-(half_width + 2.0), -half_width, -(half_width - 0.6), 0.0,
+		half_width - 0.6, half_width, half_width + 2.0,
+		9.0, 14.0, 21.0, 31.0, 44.0, 62.0, 86.0, 115.0, 150.0]
+
+
 func _build_terrain(root: Node3D, index: int) -> void:
 	var points := network.section_points(index)
 	if points.is_empty():
 		return
-	var stations := TERRAIN_STATIONS.size()
+	var stations := _terrain_offsets(4.6).size()
 	# Raw arrays, like the road: SurfaceTool was 5 ms of a 4 ms budget here, and
 	# the identical rewrite took the road from 50 ms to 1.
 	var verts := PackedVector3Array()
 	verts.resize((points.size() - 1) * (stations - 1) * 6)
 	var cursor := 0
+	var normals := PackedVector3Array()
+	normals.resize(verts.size())
+	var uvs := PackedVector2Array()
+	uvs.resize(verts.size())
 	var previous := PackedVector3Array()
 	# Collision uses every visible station, so hills cannot be seen without ground
 	# beneath them. The row itself is shared with the mesh rather than resampled.
@@ -1307,8 +1323,7 @@ func _build_terrain(root: Node3D, index: int) -> void:
 	# arithmetic on the same line.
 	# Visible ground and collision use identical rows all the way to 150 m;
 	# the previous 60 m collision cutoff let cars fall through visible hills.
-	var near_stations: Array[float] = TERRAIN_STATIONS
-	var near_count := near_stations.size()
+	var near_count := stations
 	var faces := PackedVector3Array()
 	faces.resize((points.size() - 1) * (near_count - 1) * 6)
 	var face_cursor := 0
@@ -1318,7 +1333,7 @@ func _build_terrain(root: Node3D, index: int) -> void:
 		var centre: Vector3 = point["pos"]
 		var heading: float = point["heading"]
 		var half_width: float = point["half_width"]
-		var current := _terrain_row(centre, heading, half_width, TERRAIN_STATIONS)
+		var current := _terrain_row(centre, heading, half_width, _terrain_offsets(half_width))
 		var row := current
 		if previous_row.size() > 0:
 			for station_index in near_count - 1:
@@ -1346,6 +1361,15 @@ func _build_terrain(root: Node3D, index: int) -> void:
 				verts[cursor + 3] = b
 				verts[cursor + 4] = c
 				verts[cursor + 5] = d
+				# The procedural ArrayMesh had no normals or UVs: unlike an
+				# imported mesh, Godot does not generate them automatically.
+				var face_normal := (c - a).cross(b - a).normalized()
+				if face_normal.y < 0.0:
+					face_normal = -face_normal
+				for k in 6:
+					normals[cursor + k] = face_normal
+					var v: Vector3 = verts[cursor + k]
+					uvs[cursor + k] = Vector2(v.x, v.z)
 				cursor += 6
 		previous = current
 	if cursor == 0:
@@ -1357,10 +1381,14 @@ func _build_terrain(root: Node3D, index: int) -> void:
 	var arrays: Array = []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	mesh.surface_set_material(0, _pbr("snow_albedo.png", "snow_normal.png",
-		"snow_rough.png", 0.035))
+	var snow_material := _pbr("snow_albedo.png", "snow_normal.png", "snow_rough.png", 0.035)
+	# Snow hills must remain opaque from either side of a steep or folded face.
+	snow_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mesh.surface_set_material(0, snow_material)
 	var instance := MeshInstance3D.new()
 	instance.name = "Terrain"
 	instance.mesh = mesh

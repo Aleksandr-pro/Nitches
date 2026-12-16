@@ -141,10 +141,13 @@ func _update_view(delta: float) -> void:
 		MODE_CHASE:
 			# Heading follows the velocity a little so a drift shows the car
 			# side-on instead of staring at its boot.
-			var heading := car_basis.z
-			if speed > 4.0:
-				var flat := Vector3(velocity.x, 0.0, velocity.z).normalized()
-				heading = heading.lerp(flat, 0.42).normalized()
+			# Camera sits behind the direction of travel, not behind the body's
+			# orientation. The old code mixed the rear-facing basis with a forward
+			# velocity, putting the camera on the wrong side during a slide/reverse.
+			var heading := Vector3(car_basis.z.x, 0.0, car_basis.z.z).normalized()
+			var horizontal := Vector3(velocity.x, 0.0, velocity.z)
+			if horizontal.length() > 2.0:
+				heading = -horizontal.normalized()
 			var basis_yaw := Basis(Vector3.UP, _yaw)
 			var pitch_basis := Basis(Vector3.RIGHT, _pitch)
 			var boom := (basis_yaw * pitch_basis) * heading

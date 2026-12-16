@@ -977,6 +977,71 @@ func _smoke_offroad_car() -> Dictionary:
 	return {"placements": results}
 
 
+## Exercise re-entry using engine force, not a teleport through the shoulder.
+func _smoke_reentry() -> Dictionary:
+	var section := 1
+	_world.ensure_section_loaded(section)
+	await get_tree().physics_frame
+	var point: Dictionary = _world.network.section_points(section)[30]
+	var centre: Vector3 = point["pos"]
+	var heading: float = point["heading"]
+	var normal := Vector3(cos(heading), 0.0, -sin(heading))
+	var space := get_world_3d().direct_space_state
+	var outcomes: Array = []
+	for side: float in [-1.0, 1.0]:
+		var spot := centre + normal * side * 10.0
+		var ray := PhysicsRayQueryParameters3D.create(spot + Vector3.UP * 15.0, spot - Vector3.UP * 15.0, 1, [_vehicle.get_rid()])
+		var hit := space.intersect_ray(ray)
+		if hit.is_empty():
+			_smoke_failures.append("re-entry: no snow on side %.0f" % side)
+			continue
+		var direction := -normal * side
+		var pose := Transform3D(Basis.looking_at(direction, Vector3.UP), hit["position"] + Vector3.UP * 0.8)
+		_vehicle.reset_to(pose)
+		_vehicle.set_input(0.0, 0.0, 0.0, false)
+		for i in 100:
+			await get_tree().physics_frame
+		var best := 1000.0
+		var forward_speed := 0.0
+		for i in 240:
+			_vehicle.set_input(0.8, 0.0, 0.0, false)
+			await get_tree().physics_frame
+			var info := _world.network.nearest(_vehicle.global_position, section)
+			if not info.is_empty():
+				best = minf(best, float(info["distance"]))
+			forward_speed = maxf(forward_speed, float(_vehicle.get_drive_state()["speed_mps"]))
+		_vehicle.set_input(0.0, 0.0, 0.0, false)
+		outcomes.append({"side": side, "closest_m": best, "max_speed_mps": forward_speed})
+		if best > 3.5:
+			_smoke_failures.append("re-entry blocked on side %.0f, closest %.2f m" % [side, best])
+	_vehicle.reset_to(_world.spawn_transform(0, 5))
+	return {"sides": outcomes}
+
+
+## Verify real Camera3D view vectors for forward, reverse and sideways travel.
+func _smoke_camera_direction() -> Dictionary:
+	var car := RigidBody3D.new()
+	car.freeze = true
+	add_child(car)
+	var camera := WRS2Camera.new()
+	add_child(camera)
+	camera.set_target(car)
+	var dots: Array = []
+	for velocity: Vector3 in [Vector3(0, 0, -8), Vector3(0, 0, 8), Vector3(8, 0, 0)]:
+		car.linear_velocity = velocity
+		camera.set_mode(WRS2Camera.MODE_CHASE)
+		camera._update_view(0.016)
+		var look := -camera.global_transform.basis.z
+		var dot := Vector3(look.x, 0.0, look.z).normalized().dot(velocity.normalized())
+		dots.append(dot)
+		if dot < 0.9:
+			_smoke_failures.append("chase camera faces away from travel: dot %.2f" % dot)
+	camera.queue_free()
+	car.queue_free()
+	_camera.make_current()
+	return {"forward_reverse_sideways_dot": dots}
+
+
 ## Use real screen-touch events to hold down/brake, then let physics move the car.
 func _smoke_reverse() -> Dictionary:
 	_touch.force_release_all()
@@ -1477,6 +1542,8 @@ func _run_smoke() -> void:
 
 	_enter_stage("check-offroad-car")
 	var offroad_car_report := await _smoke_offroad_car()
+	_enter_stage("check-reentry")
+	var reentry_report := await _smoke_reentry()
 
 	_enter_stage("check-drift")
 	# 6. Drift mode must be reachable from the HUD and reach the car.
@@ -1486,6 +1553,7 @@ func _run_smoke() -> void:
 		_smoke_failures.append("drift mode did not reach the vehicle")
 
 	_enter_stage("check-camera-audio")
+	var camera_direction_report := _smoke_camera_direction()
 	# 7. Every camera mode must exist and the cockpit must use a close near
 	#    plane, or the dashboard and mirrors are clipped away at 12 cm.
 	if _camera == null or not _camera.is_inside_tree():
@@ -1546,6 +1614,8 @@ func _run_smoke() -> void:
 		"content_update": content_update_report,
 		"terrain": terrain_report,
 		"offroad_car": offroad_car_report,
+		"reentry": reentry_report,
+		"camera_direction": camera_direction_report,
 		"reverse": reverse_report,
 		"visual_wheel_contact": {"grounded": visual_errors.size(), "worst_error_m": visual_worst},
 		"memory": _memory_report,
@@ -1572,7 +1642,7 @@ func _run_smoke() -> void:
 	const REQUIRED_STAGES: Array[String] = [
 		"check-content-update", "check-world", "check-car", "check-surfaces", "check-physics",
 		"check-ground", "check-suspension", "check-route", "check-terrain", "check-steering",
-		"check-ruts", "check-memory", "check-reverse", "check-offroad-car", "check-drift", "check-camera-audio",
+		"check-ruts", "check-memory", "check-reverse", "check-offroad-car", "check-reentry", "check-drift", "check-camera-audio",
 	]
 	for stage in REQUIRED_STAGES:
 		if not _smoke_stages.has(stage):
