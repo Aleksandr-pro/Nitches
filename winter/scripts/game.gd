@@ -878,6 +878,16 @@ func _run_smoke() -> void:
 		if absf(_world.network.tree_density_at(i, 2.0 / 3.0) - left) > 0.00001 or absf(_world.network.tree_density_at(i + 1, 1.0 / 3.0) - right) > 0.00001:
 			_smoke_failures.append("tree density fade endpoint incorrect at section %d" % i)
 
+	# Adjacent road sections must describe precisely the same width and rut
+	# profile at the shared endpoint; otherwise collision opens a visible seam.
+	for i in range(-13, 14):
+		var end_points := _world.network.section_points(i)
+		var start_points := _world.network.section_points(i + 1)
+		var end: Dictionary = end_points.back()
+		var start: Dictionary = start_points.front()
+		if absf(float(end["half_width"]) - float(start["half_width"])) > 0.00001 or absf(float(end["rut_depth"]) - float(start["rut_depth"])) > 0.00001:
+			_smoke_failures.append("road profile discontinuity at section %d" % i)
+
 	# The endless claim, checked where it matters: the network must answer for
 	# sections 60 km in each direction, and those answers must be finite.
 	var far_distances: Array[float] = []

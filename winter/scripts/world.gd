@@ -960,7 +960,8 @@ func _build_road(root: Node3D, index: int) -> void:
 			var offset := unit * half_width
 			# Crown and ruts both come from the network, so the ribbon, the
 			# collider and the tyres describe the same surface.
-			var lift := network.surface_offset_grooved(biome, offset, half_width, grooves)
+			var lift := network.surface_offset_grooved(biome, offset, half_width, grooves,
+				float(point["rut_depth"]))
 			var key := network.surface_key_for_lateral(
 				biome, absf(unit), centre + normal * offset)
 			if station_index == 0 or station_index == station_count - 1:
@@ -1090,7 +1091,7 @@ func _build_road_collision(root: Node3D, index: int) -> void:
 			for station_index in station_count:
 				var offset: float = LANE_STATIONS[station_index] * half_width
 				var lift := network.surface_offset_grooved(
-					biome, offset, half_width, grooves)
+					biome, offset, half_width, grooves, float(point["rut_depth"]))
 				if station_index == 0 or station_index == station_count - 1:
 					lift = -0.028 * absf(offset) + 0.30
 				current[station_index] = Vector3(

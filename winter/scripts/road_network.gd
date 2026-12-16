@@ -191,8 +191,8 @@ static func rut_grooves(half_width: float, drift: float = 0.0) -> PackedFloat32A
 
 ## The rut depth against a layout that is already known. The hot path.
 func rut_depth_grooved(biome: int, offset: float, half_width: float,
-		grooves: PackedFloat32Array) -> float:
-	var depth: float = RUT_DEPTH[biome]
+		grooves: PackedFloat32Array, depth_override: float = -1.0) -> float:
+	var depth: float = RUT_DEPTH[biome] if depth_override < 0.0 else depth_override
 	if depth <= 0.0:
 		return 0.0
 	# Four explicit distances, not a loop with an INF accumulator. This is called
@@ -257,9 +257,9 @@ func surface_offset(biome: int, s: float, offset: float, half_width: float) -> f
 ## rows of ten stations and evaluates the shape three times per station; building
 ## the groove array inside that loop cost more than the geometry it shapes.
 func surface_offset_grooved(biome: int, offset: float, half_width: float,
-		grooves: PackedFloat32Array) -> float:
+		grooves: PackedFloat32Array, depth_override: float = -1.0) -> float:
 	var lift := -0.028 * absf(offset)
-	return lift - rut_depth_grooved(biome, offset, half_width, grooves)
+	return lift - rut_depth_grooved(biome, offset, half_width, grooves, depth_override)
 
 
 ## A point on the carriageway, as a rut: {"rut": 0..1, "across": metres from the
@@ -310,6 +310,29 @@ func tree_density_at(index: int, fraction: float) -> float:
 		var following: float = BIOME_TREE_DENSITY[biome_for_section(index + 1)]
 		return lerpf(current, following, smoothstep(0.0, 1.0, (t - (1.0 - transition)) / (2.0 * transition)))
 	return current
+
+
+## Continuous geometry parameters shared by both sections at each boundary.
+## The 400 m smoothstep spans the final/first 200 m, including negative indices.
+func _blend_biome_value(values: Array[float], index: int, fraction: float) -> float:
+	var current: float = values[biome_for_section(index)]
+	var t := clampf(fraction, 0.0, 1.0)
+	var edge := 200.0 / SECTION_LENGTH
+	if t < edge:
+		var previous: float = values[biome_for_section(index - 1)]
+		return lerpf(previous, current, smoothstep(0.0, 1.0, 0.5 + t / (2.0 * edge)))
+	if t > 1.0 - edge:
+		var following: float = values[biome_for_section(index + 1)]
+		return lerpf(current, following, smoothstep(0.0, 1.0, (t - (1.0 - edge)) / (2.0 * edge)))
+	return current
+
+
+func road_width_at(index: int, fraction: float) -> float:
+	return _blend_biome_value(BIOME_HALF_WIDTH, index, fraction)
+
+
+func rut_depth_at(index: int, fraction: float) -> float:
+	return _blend_biome_value(RUT_DEPTH, index, fraction)
 
 
 func half_width_for_section(index: int) -> float:
@@ -372,7 +395,6 @@ func section_points(index: int) -> Array[Dictionary]:
 	var pos: Vector3 = state["pos"]
 	var heading: float = state["heading"]
 	var biome := biome_for_section(index)
-	var half_width: float = BIOME_HALF_WIDTH[biome]
 	var s0 := float(index) * SECTION_LENGTH
 	var points: Array[Dictionary] = []
 	# INTERVALS + 1 points: 60 intervals of 10 m need 61 stations. With only 60
@@ -396,7 +418,8 @@ func section_points(index: int) -> Array[Dictionary]:
 				"pos": end_pos,
 				"heading": end_heading,
 				"biome": biome,
-				"half_width": half_width,
+				"half_width": road_width_at(index, 1.0),
+				"rut_depth": rut_depth_at(index, 1.0),
 				"s": s0 + SECTION_LENGTH,
 			})
 			break
@@ -405,7 +428,8 @@ func section_points(index: int) -> Array[Dictionary]:
 			"pos": Vector3(pos.x, height_at_s(s), pos.z),
 			"heading": heading,
 			"biome": biome,
-			"half_width": half_width,
+			"half_width": road_width_at(index, float(step) / float(INTERVALS)),
+			"rut_depth": rut_depth_at(index, float(step) / float(INTERVALS)),
 			"s": s,
 		})
 		var mid_s := s0 + (float(step) + 0.5) * POINT_SPACING
