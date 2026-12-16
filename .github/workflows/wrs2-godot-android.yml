@@ -563,6 +563,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          trap 'echo "::error title=Content update publisher::Failed at line $LINENO"' ERR
           python3 winter/tools/prepare_content_update.py
           VERSION=$(python3 -c 'import json; print(json.load(open("WRS2-content-manifest.json"))["version"])')
           PAYLOAD="WRS2-content-v${VERSION}.json"
