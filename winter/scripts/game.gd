@@ -873,6 +873,47 @@ func _smoke_terrain() -> Dictionary:
 	return {"samples": samples, "misses": misses, "max_offset_m": 130}
 
 
+## Drop the actual car onto snow beside both sides of the road. Ray probes
+## alone cannot establish that the suspension can stand on the terrain.
+func _smoke_offroad_car() -> Dictionary:
+	var results: Array = []
+	var space := get_world_3d().direct_space_state
+	var section := 1
+	_world.ensure_section_loaded(section)
+	await get_tree().physics_frame
+	var point: Dictionary = _world.network.section_points(section)[30]
+	var centre: Vector3 = point["pos"]
+	var heading: float = point["heading"]
+	var normal := Vector3(cos(heading), 0.0, -sin(heading))
+	for offset: float in [-12.0, 12.0]:
+		var spot := centre + normal * offset
+		var query := PhysicsRayQueryParameters3D.create(spot + Vector3.UP * 100.0,
+			spot - Vector3.UP * 100.0, 1, [_vehicle.get_rid()])
+		var hit := space.intersect_ray(query)
+		if hit.is_empty():
+			_smoke_failures.append("offroad car: no snow at %.0f m" % offset)
+			continue
+		var pose := _world.spawn_transform(section, 30)
+		pose.origin = hit["position"] + Vector3.UP * 0.8
+		_vehicle.reset_to(pose)
+		_vehicle.set_input(0.0, 0.0, 0.0, false)
+		var min_grounded := 4
+		for i in 150:
+			await get_tree().physics_frame
+			if i >= 90:
+				min_grounded = mini(min_grounded, _vehicle.get_grounded_wheel_count())
+		var position := _vehicle.global_position
+		query = PhysicsRayQueryParameters3D.create(position + Vector3.UP * 100.0,
+			position - Vector3.UP * 100.0, 1, [_vehicle.get_rid()])
+		var after := space.intersect_ray(query)
+		var clearance := -1000.0 if after.is_empty() else position.y - float(after["position"].y)
+		results.append({"offset_m": offset, "min_grounded": min_grounded, "clearance_m": clearance})
+		if clearance < 0.15 or min_grounded < 2:
+			_smoke_failures.append("offroad car at %.0f m: clearance %.2f m, grounded %d" % [offset, clearance, min_grounded])
+	_vehicle.reset_to(_world.spawn_transform(0, 5))
+	return {"placements": results}
+
+
 ## Use real screen-touch events to hold down/brake, then let physics move the car.
 func _smoke_reverse() -> Dictionary:
 	_touch.force_release_all()
@@ -1325,6 +1366,9 @@ func _run_smoke() -> void:
 	_enter_stage("check-reverse")
 	var reverse_report := await _smoke_reverse()
 
+	_enter_stage("check-offroad-car")
+	var offroad_car_report := await _smoke_offroad_car()
+
 	_enter_stage("check-drift")
 	# 6. Drift mode must be reachable from the HUD and reach the car.
 	_touch.set_drift_enabled(true)
@@ -1391,6 +1435,7 @@ func _run_smoke() -> void:
 		"worst_road_offset_m": worst_offset,
 		"route": _route_report,
 		"terrain": terrain_report,
+		"offroad_car": offroad_car_report,
 		"reverse": reverse_report,
 		"visual_wheel_contact": {"grounded": visual_errors.size(), "worst_error_m": visual_worst},
 		"memory": _memory_report,
@@ -1417,7 +1462,7 @@ func _run_smoke() -> void:
 	const REQUIRED_STAGES: Array[String] = [
 		"check-world", "check-car", "check-surfaces", "check-physics",
 		"check-ground", "check-suspension", "check-route", "check-terrain", "check-steering",
-		"check-ruts", "check-memory", "check-reverse", "check-drift", "check-camera-audio",
+		"check-ruts", "check-memory", "check-reverse", "check-offroad-car", "check-drift", "check-camera-audio",
 	]
 	for stage in REQUIRED_STAGES:
 		if not _smoke_stages.has(stage):
