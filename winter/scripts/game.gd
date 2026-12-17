@@ -1042,6 +1042,47 @@ func _smoke_camera_direction() -> Dictionary:
 	return {"forward_reverse_sideways_dot": dots}
 
 
+## Identical flat test pad and start state isolate actual tyre response from
+## terrain, slope, ruts and biome noise. Uses the real car and physics loop.
+func _smoke_surface_handling() -> Dictionary:
+	var pad := StaticBody3D.new()
+	pad.collision_layer = 1
+	pad.collision_mask = 0
+	var shape := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(400.0, 1.0, 400.0)
+	shape.shape = box
+	pad.position = Vector3(0.0, 499.5, 0.0)
+	pad.add_child(shape)
+	add_child(pad)
+	_vehicle.set_rut_probe(Callable())
+	_vehicle.set_drift_mode(false)
+	var speeds := {}
+	for surface: String in ["asphalt", "snow", "slush", "ice", "shoulder"]:
+		_vehicle.set_surface_probe(func(_position: Vector3) -> String: return surface)
+		_vehicle.reset_to(Transform3D(Basis.IDENTITY, Vector3(0.0, 500.8, 0.0)))
+		_vehicle.set_input(0.0, 0.0, 0.0, false)
+		for frame in 90:
+			await get_tree().physics_frame
+		_vehicle.set_input(0.8, 0.0, 0.0, false)
+		for frame in 150:
+			await get_tree().physics_frame
+		var state := _vehicle.get_drive_state()
+		speeds[surface] = float(state["speed_mps"])
+		if String(state["surface"]) != surface or float(state["speed_mps"]) < 1.0:
+			_smoke_failures.append("surface %s did not drive correctly: %s" % [surface, str(state["speed_mps"])])
+		if WRS2Vehicle.traction_slip_limit(WRS2Vehicle.friction_for_surface(surface), true) <= WRS2Vehicle.traction_slip_limit(WRS2Vehicle.friction_for_surface(surface), false):
+			_smoke_failures.append("drift traction control not looser on %s" % surface)
+	if float(speeds["asphalt"]) <= float(speeds["ice"]):
+		_smoke_failures.append("surface grip: asphalt acceleration did not exceed ice")
+	_vehicle.set_input(0.0, 0.0, 0.0, false)
+	_vehicle.set_surface_probe(Callable(_world, "surface_at"))
+	_vehicle.set_rut_probe(Callable(_world, "rut_at"))
+	_vehicle.reset_to(_world.spawn_transform(0, 5))
+	pad.queue_free()
+	return {"launch_speed_mps": speeds}
+
+
 ## Use real screen-touch events to hold down/brake, then let physics move the car.
 func _smoke_reverse() -> Dictionary:
 	_touch.force_release_all()
@@ -1545,6 +1586,9 @@ func _run_smoke() -> void:
 	_enter_stage("check-reentry")
 	var reentry_report := await _smoke_reentry()
 
+	_enter_stage("check-surface-handling")
+	var handling_report := await _smoke_surface_handling()
+
 	_enter_stage("check-drift")
 	# 6. Drift mode must be reachable from the HUD and reach the car.
 	_touch.set_drift_enabled(true)
@@ -1615,6 +1659,7 @@ func _run_smoke() -> void:
 		"terrain": terrain_report,
 		"offroad_car": offroad_car_report,
 		"reentry": reentry_report,
+		"handling": handling_report,
 		"camera_direction": camera_direction_report,
 		"reverse": reverse_report,
 		"visual_wheel_contact": {"grounded": visual_errors.size(), "worst_error_m": visual_worst},
@@ -1642,7 +1687,7 @@ func _run_smoke() -> void:
 	const REQUIRED_STAGES: Array[String] = [
 		"check-content-update", "check-world", "check-car", "check-surfaces", "check-physics",
 		"check-ground", "check-suspension", "check-route", "check-terrain", "check-steering",
-		"check-ruts", "check-memory", "check-reverse", "check-offroad-car", "check-reentry", "check-drift", "check-camera-audio",
+		"check-ruts", "check-memory", "check-reverse", "check-offroad-car", "check-reentry", "check-surface-handling", "check-drift", "check-camera-audio",
 	]
 	for stage in REQUIRED_STAGES:
 		if not _smoke_stages.has(stage):

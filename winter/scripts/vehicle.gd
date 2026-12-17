@@ -100,19 +100,19 @@ const MAX_BRAKE_TORQUE := 3100.0        # per wheel, Nm
 const HANDBRAKE_TORQUE := 4200.0
 
 # --------------------------------------------------------------------- tyres
-## Peak friction per surface.  Winter tyres on packed snow are genuinely about
-## half of tarmac; that number is the reason the game has any slide at all.
+## Tuned game grip: distinct surfaces, with extra forgiveness for touch input.
+## These are handling parameters, not measured tyre coefficients.
 const MU_ASPHALT := 1.12
-const MU_SNOW := 0.58
-const MU_SLUSH := 0.46
-const MU_ICE := 0.24
-const MU_SHOULDER := 0.52
+const MU_SNOW := 0.68
+const MU_SLUSH := 0.52
+const MU_ICE := 0.32
+const MU_SHOULDER := 0.57
 ## Lateral grip as a fraction of longitudinal: tyres always corner a little
 ## worse than they brake.
-const LATERAL_MU_SCALE := 0.93
+const LATERAL_MU_SCALE := 0.98
 ## Drift mode: the rear axle is deliberately given less lateral grip so the
 ## throttle can rotate the car, and more longitudinal grip so it still drives.
-const DRIFT_REAR_LATERAL := 0.66
+const DRIFT_REAR_LATERAL := 0.80
 
 # --------------------------------------------------------------- aerodynamics
 ## Cd * A for an R8: 0.34 * 2.1 m^2.
@@ -412,6 +412,13 @@ static func friction_for_surface(surface: String) -> float:
 			return MU_SNOW
 
 
+## Drift must loosen traction control on *all* surfaces; the old surface
+## branches silently overwrote the drift setting on ice and slush.
+static func traction_slip_limit(mu: float, drift: bool) -> float:
+	var normal_limit := 0.42 if mu < 0.35 else (0.30 if mu < 0.60 else 0.22)
+	return maxf(normal_limit, 0.55) if drift else normal_limit
+
+
 ## Kept for callers that still want the old vector form.
 static func grip_for_surface(surface: String) -> Vector2:
 	var mu := friction_for_surface(surface)
@@ -445,6 +452,14 @@ func _physics_process(delta: float) -> void:
 	var speed_kmh := absf(_speed_mps) * 3.6
 	var lock := lerpf(0.58, 0.085, clampf(speed_kmh / 155.0, 0.0, 1.0))
 	var target_angle := _steer * lock
+	# Drift assist steers gently into the actual lateral slide. It only works
+	# while travelling forwards and on the ground, and never applies yaw torque:
+	# the player's steering and individual tyre forces remain in control.
+	if _drift_mode and _count_grounded() >= 2 and _speed_mps > 4.0:
+		var sideways := velocity.dot(basis.x)
+		var slide := atan2(sideways, maxf(_speed_mps, 1.0))
+		var assist := clampf(slide * 0.32, -0.14, 0.14)
+		target_angle = clampf(target_angle + assist, -lock, lock)
 	# Rate limit: a road car cannot move the rack infinitely fast.
 	_steer_angle = move_toward(_steer_angle, target_angle, delta * 3.4)
 	for wheel in _wheels:
@@ -688,11 +703,7 @@ func _apply_tyre_forces(delta: float, forward: Vector3, up: Vector3,
 			# Ice and snow need a looser target: a wheel that is perfectly still
 			# on ice transmits nothing, and cutting torque to zero the instant it
 			# spins leaves the car unable to move at all.
-			var tc_limit := 0.55 if _drift_mode else 0.22
-			if mu < 0.35:
-				tc_limit = 0.42
-			elif mu < 0.60:
-				tc_limit = 0.30
+			var tc_limit := traction_slip_limit(mu, _drift_mode)
 			var driven_slip := -slip if _reverse_drive else slip
 			if driven_slip > tc_limit:
 				var over := clampf((driven_slip - tc_limit) / 0.85, 0.0, 1.0)
@@ -898,7 +909,8 @@ func _apply_aero(forward: Vector3, up: Vector3, speed: float) -> void:
 				_count_grounded(), int(mass)])
 	if speed > 0.1:
 		var drag := 0.5 * AIR_DENSITY * DRAG_AREA * speed * speed
-		apply_central_force(-forward * drag)
+		# Drag opposes travel, including reverse and sideways slides.
+		apply_central_force(-linear_velocity.normalized() * drag)
 	# Downforce is what keeps a fast car planted instead of skating.
 	apply_central_force(-up * DOWNFORCE_AREA * 0.5 * AIR_DENSITY * speed * speed)
 
