@@ -1075,12 +1075,67 @@ func _smoke_surface_handling() -> Dictionary:
 			_smoke_failures.append("drift traction control not looser on %s" % surface)
 	if float(speeds["asphalt"]) <= float(speeds["ice"]):
 		_smoke_failures.append("surface grip: asphalt acceleration did not exceed ice")
+
+	# Rolling start on the same pad, so braking does not include acceleration
+	# differences. Stop at 1 m/s before down input becomes reverse throttle.
+	var braking := {}
+	for surface: String in ["asphalt", "snow", "ice"]:
+		_vehicle.set_surface_probe(func(_position: Vector3) -> String: return surface)
+		_vehicle.reset_to(Transform3D(Basis.IDENTITY, Vector3(0.0, 500.8, 0.0)))
+		_vehicle.set_input(0.0, 0.0, 0.0, false)
+		for frame in 90:
+			await get_tree().physics_frame
+		_vehicle.linear_velocity = Vector3(0.0, 0.0, -14.0)
+		for wheel in _vehicle._wheels:
+			wheel.angular_velocity = 14.0 / WRS2Vehicle.WHEEL_RADIUS
+		var start := _vehicle.global_position
+		_vehicle.set_input(0.0, 1.0, 0.0, false)
+		var stopped := false
+		for frame in 300:
+			await get_tree().physics_frame
+			if _vehicle.linear_velocity.length() < 1.0:
+				stopped = true
+				break
+		braking[surface] = start.distance_to(_vehicle.global_position)
+		if not stopped:
+			_smoke_failures.append("%s failed to stop during braking test" % surface)
+	if float(braking["ice"]) <= float(braking["asphalt"]):
+		_smoke_failures.append("ice braking distance did not exceed asphalt")
+
+	# The same steering manoeuvre in road and drift modes measures actual yaw,
+	# sideslip and recovery; toggling a HUD flag alone is not a drift test.
+	_vehicle.set_surface_probe(func(_position: Vector3) -> String: return "snow")
+	var turns := {}
+	for drift: bool in [false, true]:
+		_vehicle.set_drift_mode(drift)
+		_vehicle.reset_to(Transform3D(Basis.IDENTITY, Vector3(0.0, 500.8, 0.0)))
+		_vehicle.set_input(0.0, 0.0, 0.0, false)
+		for frame in 90:
+			await get_tree().physics_frame
+		_vehicle.linear_velocity = Vector3(0.0, 0.0, -12.0)
+		for wheel in _vehicle._wheels:
+			wheel.angular_velocity = 12.0 / WRS2Vehicle.WHEEL_RADIUS
+		var max_slide := 0.0
+		var max_yaw_rate := 0.0
+		_vehicle.set_input(0.5, 0.0, 0.65, false)
+		for frame in 120:
+			await get_tree().physics_frame
+			var forward_speed := absf(_vehicle.linear_velocity.dot(-_vehicle.global_basis.z))
+			var side_speed := absf(_vehicle.linear_velocity.dot(_vehicle.global_basis.x))
+			max_slide = maxf(max_slide, atan2(side_speed, maxf(forward_speed, 1.0)))
+			max_yaw_rate = maxf(max_yaw_rate, absf(_vehicle.angular_velocity.y))
+		var mode := "drift" if drift else "road"
+		turns[mode] = {"max_slide_deg": rad_to_deg(max_slide), "max_yaw_rad_s": max_yaw_rate,
+			"upright": _vehicle.global_basis.y.y}
+		if max_yaw_rate < 0.05 or _vehicle.global_basis.y.y < 0.5:
+			_smoke_failures.append("%s turn did not respond or car overturned" % mode)
+	_vehicle.set_drift_mode(false)
 	_vehicle.set_input(0.0, 0.0, 0.0, false)
 	_vehicle.set_surface_probe(Callable(_world, "surface_at"))
 	_vehicle.set_rut_probe(Callable(_world, "rut_at"))
 	_vehicle.reset_to(_world.spawn_transform(0, 5))
 	pad.queue_free()
-	return {"launch_speed_mps": speeds}
+	return {"launch_speed_mps": speeds, "braking_distance_m": braking, "turns": turns}
 
 
 ## Use real screen-touch events to hold down/brake, then let physics move the car.
