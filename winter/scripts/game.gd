@@ -1152,6 +1152,8 @@ func _smoke_surface_handling() -> Dictionary:
 			"upright": _vehicle.global_basis.y.y}
 		if max_yaw_rate < 0.05 or _vehicle.global_basis.y.y < 0.5:
 			_smoke_failures.append("%s turn did not respond or car overturned" % mode)
+		if max_slide > deg_to_rad(48.0):
+			_smoke_failures.append("%s turn became uncontrollable: %.1f degrees" % [mode, rad_to_deg(max_slide)])
 	_vehicle.set_drift_mode(false)
 	_vehicle.set_input(0.0, 0.0, 0.0, false)
 	_vehicle.set_surface_probe(Callable(_world, "surface_at"))

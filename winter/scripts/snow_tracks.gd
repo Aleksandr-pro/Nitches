@@ -19,10 +19,30 @@ func _ready() -> void:
 	_mesh_instance.top_level = true
 	add_child(_mesh_instance)
 	var material := StandardMaterial3D.new()
-	material.albedo_color = Color(0.63, 0.70, 0.75)
+	material.albedo_color = Color.WHITE
+	material.albedo_texture = _tread_texture()
+	material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	material.roughness = 1.0
 	material.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_mesh_instance.material_override = material
+
+## Light compressed snow and shallow diagonal tread grooves, not black asphalt
+## skid marks. Texture is shared by the combined mesh and created only once.
+func _tread_texture() -> ImageTexture:
+	var image := Image.create(64, 64, false, Image.FORMAT_RGBA8)
+	for y in 64:
+		for x in 64:
+			var side := absf(float(x) - 31.5) / 31.5
+			var groove := posmod(y + int(absf(float(x) - 31.5) * 0.36), 16) < 3
+			var channel := absf(float(x) - 31.5) < 2.0
+			var colour := Color(0.69, 0.75, 0.78)
+			if groove or channel:
+				colour = Color(0.59, 0.67, 0.71)
+			if side > 0.9:
+				colour = Color(0.77, 0.82, 0.84)
+			image.set_pixel(x, y, colour)
+	image.generate_mipmaps()
+	return ImageTexture.create_from_image(image)
 
 func _physics_process(_delta: float) -> void:
 	if not is_instance_valid(vehicle):
@@ -66,14 +86,18 @@ func _physics_process(_delta: float) -> void:
 func _rebuild() -> void:
 	var vertices := PackedVector3Array()
 	var normals := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var corners := [Vector2(0, 0), Vector2(1, 0), Vector2(0, 1), Vector2(1, 1)]
 	for segment: Array in _segments:
 		for index in [0, 2, 1, 1, 2, 3]:
 			vertices.append(segment[index])
 			normals.append(segment[4])
+			uvs.append(corners[index])
 	var arrays: Array = []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = vertices
 	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
 	var mesh := ArrayMesh.new()
 	if not vertices.is_empty():
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
