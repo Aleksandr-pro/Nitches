@@ -92,8 +92,8 @@ const SHIFT_UP_RPM := 8100.0
 const SHIFT_DOWN_RPM := 2600.0
 const DRIVETRAIN_EFFICIENCY := 0.88
 ## Torque split when all four wheels are driven (rear biased, like the real
-## quattro).  Drift mode sends everything to the rear.
-const AWD_FRONT_SHARE := 0.30
+## quattro). Drift mode is rear biased but keeps the front axle driven.
+const AWD_FRONT_SHARE := 0.45
 
 # ------------------------------------------------------------------- brakes
 const MAX_BRAKE_TORQUE := 3100.0        # per wheel, Nm
@@ -451,15 +451,17 @@ func _physics_process(delta: float) -> void:
 	# degrees at 150 km/h.  This alone is most of what separates a car from an
 	# arcade sprite.
 	var speed_kmh := absf(_speed_mps) * 3.6
-	var lock := lerpf(0.58, 0.085, clampf(speed_kmh / 155.0, 0.0, 1.0))
+	# Touch arrows are digital: old lock was still 24 degrees at 50 km/h,
+	# demanding more grip than snow tyres can give from a single button press.
+	var lock := maxf(0.075, 0.58 / (1.0 + speed_kmh / 22.0))
 	var target_angle := _steer * lock
 	# Drift assist steers gently into the actual lateral slide. It only works
 	# while travelling forwards and on the ground, and never applies yaw torque:
 	# the player's steering and individual tyre forces remain in control.
-	if _drift_mode and _count_grounded() >= 2 and _speed_mps > 4.0:
+	if not _handbrake and _count_grounded() >= 2 and _speed_mps > 4.0:
 		var sideways := velocity.dot(basis.x)
 		var slide := atan2(sideways, maxf(_speed_mps, 1.0))
-		var assist := clampf(slide * 0.35, -0.16, 0.16)
+		var assist := clampf(slide * (0.35 if _drift_mode else 0.28), -0.12, 0.12)
 		target_angle = clampf(target_angle + assist, -lock, lock)
 	# Rate limit: a road car cannot move the rack infinitely fast.
 	_steer_angle = move_toward(_steer_angle, target_angle, delta * 3.4)
@@ -469,6 +471,7 @@ func _physics_process(delta: float) -> void:
 	_step_suspension(up)
 	_note_rut_contact()
 	_apply_tyre_forces(delta, forward, up, velocity)
+	_apply_stability_control(up)
 	_apply_aero(forward, up, velocity.length())
 	_update_airborne(up)
 	_update_telemetry(delta)
@@ -740,6 +743,31 @@ func _apply_tyre_forces(delta: float, forward: Vector3, up: Vector3,
 		wheel.spin_angle = wrapf(wheel.spin_angle - wheel.angular_velocity * delta, -TAU, TAU)
 
 
+## Electronic stability assist: resist excessive yaw only, never pull towards
+## a road or supply extra cornering when the player asks for a turn. Its torque
+## is capped by grounded wheel load and surface friction and disabled in drift,
+## on the handbrake, in reverse and in the air.
+func _apply_stability_control(up: Vector3) -> void:
+	if _drift_mode or _handbrake or _speed_mps < 3.0 or _count_grounded() < 2:
+		return
+	var grip_load := 0.0
+	for wheel in _wheels:
+		if wheel.grounded:
+			grip_load += wheel.normal_force * friction_for_surface(wheel.surface)
+	var yaw := angular_velocity.dot(up)
+	var requested := -tan(_steer_angle) * _speed_mps / WHEELBASE
+	var grip_yaw := grip_load / MASS_KG / maxf(_speed_mps, 3.0)
+	requested = clampf(requested, -grip_yaw, grip_yaw)
+	var excess := yaw - requested
+	if yaw * requested > 0.0 and absf(yaw) <= absf(requested):
+		return
+	# Never accelerate rotation or reverse its sign in one physics tick.
+	if excess * yaw <= 0.0:
+		return
+	var torque := clampf(-excess * 5200.0, -grip_load * 0.14, grip_load * 0.14)
+	apply_torque(up * torque)
+
+
 ## How the engine torque is divided between the wheels this frame.
 ##
 ## The nominal split is 30% front / 70% rear, but a fixed split is wrong the
@@ -751,17 +779,9 @@ func _drive_split() -> PackedFloat32Array:
 	var split := PackedFloat32Array()
 	split.resize(_wheels.size())
 	split.fill(0.0)
-	if _drift_mode:
-		var rear := 0
-		for wheel in _wheels:
-			if not wheel.front:
-				rear += 1
-		for i in _wheels.size():
-			if not _wheels[i].front and rear > 0:
-				split[i] = 1.0 / float(rear)
-		return split
-
-	var front_share := AWD_FRONT_SHARE
+	# Even in drift, keep some torque at the front axle. Full rear-wheel
+	# drive on snow made a small steering input spin the car around.
+	var front_share := 0.25 if _drift_mode else AWD_FRONT_SHARE
 	var front_load := 0.0
 	var rear_load := 0.0
 	var front_mu := 0.0
