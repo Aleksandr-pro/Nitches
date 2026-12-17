@@ -11,6 +11,8 @@ var vehicle: WRS2Vehicle
 var _last: Array = [null, null]
 var _segments: Array = []
 var _mesh_instance: MeshInstance3D
+var _dirty := false
+var _rebuild_timer := 0.0
 
 func _ready() -> void:
 	_mesh_instance = MeshInstance3D.new()
@@ -44,7 +46,7 @@ func _tread_texture() -> ImageTexture:
 	image.generate_mipmaps()
 	return ImageTexture.create_from_image(image)
 
-func _physics_process(_delta: float) -> void:
+func _physics_process(delta: float) -> void:
 	if not is_instance_valid(vehicle):
 		return
 	var contacts := vehicle.get_track_contacts()
@@ -80,8 +82,13 @@ func _physics_process(_delta: float) -> void:
 			_segments.pop_front()
 		_last[i] = {"position": position, "normal": normal}
 		changed = true
-	if changed:
+	_dirty = _dirty or changed
+	_rebuild_timer += delta
+	# Amortize mesh uploads at high speed: physics still samples every tick.
+	if _dirty and _rebuild_timer >= 0.10:
 		_rebuild()
+		_dirty = false
+		_rebuild_timer = 0.0
 
 func _rebuild() -> void:
 	var vertices := PackedVector3Array()
@@ -106,6 +113,8 @@ func _rebuild() -> void:
 func clear() -> void:
 	_segments.clear()
 	_last = [null, null]
+	_dirty = false
+	_rebuild_timer = 0.0
 	if is_instance_valid(_mesh_instance):
 		_mesh_instance.mesh = null
 

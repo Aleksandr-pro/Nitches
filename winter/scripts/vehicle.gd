@@ -112,7 +112,7 @@ const MU_SHOULDER := 0.65
 const LATERAL_MU_SCALE := 0.98
 ## Drift mode: the rear axle is deliberately given less lateral grip so the
 ## throttle can rotate the car, and more longitudinal grip so it still drives.
-const DRIFT_REAR_LATERAL := 0.86
+const DRIFT_REAR_LATERAL := 0.94
 
 # --------------------------------------------------------------- aerodynamics
 ## Cd * A for an R8: 0.34 * 2.1 m^2.
@@ -459,7 +459,7 @@ func _physics_process(delta: float) -> void:
 	if _drift_mode and _count_grounded() >= 2 and _speed_mps > 4.0:
 		var sideways := velocity.dot(basis.x)
 		var slide := atan2(sideways, maxf(_speed_mps, 1.0))
-		var assist := clampf(slide * 0.30, -0.14, 0.14)
+		var assist := clampf(slide * 0.35, -0.16, 0.16)
 		target_angle = clampf(target_angle + assist, -lock, lock)
 	# Rate limit: a road car cannot move the rack infinitely fast.
 	_steer_angle = move_toward(_steer_angle, target_angle, delta * 3.4)
