@@ -103,10 +103,10 @@ const HANDBRAKE_TORQUE := 4200.0
 ## Tuned game grip: distinct surfaces, with extra forgiveness for touch input.
 ## These are handling parameters, not measured tyre coefficients.
 const MU_ASPHALT := 1.12
-const MU_SNOW := 0.68
-const MU_SLUSH := 0.52
+const MU_SNOW := 0.80
+const MU_SLUSH := 0.60
 const MU_ICE := 0.32
-const MU_SHOULDER := 0.57
+const MU_SHOULDER := 0.65
 ## Lateral grip as a fraction of longitudinal: tyres always corner a little
 ## worse than they brake.
 const LATERAL_MU_SCALE := 0.98
@@ -159,6 +159,7 @@ class Wheel:
 	var left := false
 	var grounded := false
 	var contact_point := Vector3.ZERO
+	var contact_normal := Vector3.UP
 	var suspension_length := 0.0
 	var compression := 0.0
 	var angular_velocity := 0.0
@@ -551,6 +552,7 @@ func _step_suspension(up: Vector3) -> void:
 
 		var hit_point: Vector3 = hit["position"]
 		wheel.contact_point = hit_point
+		wheel.contact_normal = hit.get("normal", Vector3.UP)
 		var distance := origin.distance_to(hit_point)
 		# Distance along the strut, so a wheel on a slope still measures travel.
 		var along := (origin - hit_point).dot(up)
@@ -651,6 +653,12 @@ func _apply_tyre_forces(delta: float, forward: Vector3, up: Vector3,
 		# what lets a wheelspin still push the car.
 		var long_curve := sin(1.65 * atan(10.0 * slip))
 		var fx := long_curve * max_force
+		# Explicit wheel integration at 60 Hz can reverse the slip in one
+		# reaction impulse, causing tyre force to alternate violently even on a
+		# flat road. Bound reaction to the angular momentum needed to reach
+		# rolling speed during this step; engine/brake torque still acts below.
+		var stable_force := absf(surface_speed - v_long) * WHEEL_INERTIA / (WHEEL_RADIUS * WHEEL_RADIUS * maxf(delta, 0.001))
+		fx = clampf(fx, -stable_force, stable_force)
 
 		# --- lateral force ---------------------------------------------------
 		var lat_curve := -sin(1.50 * atan(9.0 * slip_angle))
@@ -1014,6 +1022,17 @@ func get_wheel_telemetry() -> Array[Dictionary]:
 			"skid": wheel.skid,
 			"surface": wheel.surface,
 		})
+	return result
+
+
+## Read-only contact data for visual tyre marks. A mark is never emitted when
+## the rear wheel is airborne; physics remains entirely independent of marks.
+func get_track_contacts() -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	for wheel in _wheels:
+		if not wheel.front:
+			result.append({"grounded": wheel.grounded, "position": wheel.contact_point,
+				"normal": wheel.contact_normal, "surface": wheel.surface})
 	return result
 
 

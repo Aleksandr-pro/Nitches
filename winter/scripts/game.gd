@@ -10,6 +10,7 @@ extends Node3D
 const UPDATER_SCRIPT := preload("res://scripts/content_updater.gd")
 const WORLD_SCRIPT := preload("res://scripts/world.gd")
 const VEHICLE_SCRIPT := preload("res://scripts/vehicle.gd")
+const TRACKS_SCRIPT := preload("res://scripts/snow_tracks.gd")
 const TOUCH_SCRIPT := preload("res://scripts/touch_controls.gd")
 const CAR_MODEL_SCRIPT := preload("res://scripts/car_model.gd")
 const ENGINE_LOOP := preload("res://assets/audio/engine_loop.wav")
@@ -20,6 +21,7 @@ const CAMERA_SCRIPT := preload("res://scripts/wrs2_camera.gd")
 
 var _world: WRS2World
 var _vehicle: WRS2Vehicle
+var _tracks
 var _touch: WRS2Touch
 var _camera: WRS2Camera
 
@@ -70,6 +72,10 @@ func _ready() -> void:
 		_vehicle.enable_ray_diagnostics(_smoke_mode)
 	_build_vehicle_body()
 	add_child(_vehicle)
+	_tracks = TRACKS_SCRIPT.new()
+	_tracks.name = "SnowTracks"
+	_tracks.vehicle = _vehicle
+	add_child(_tracks)
 	# The road is endless from section 0 in both directions; spawn on it.
 	_vehicle.global_transform = _world.spawn_transform(0, 0)
 	if _smoke_mode:
@@ -1058,21 +1064,38 @@ func _smoke_surface_handling() -> Dictionary:
 	_vehicle.set_rut_probe(Callable())
 	_vehicle.set_drift_mode(false)
 	var speeds := {}
+	var marks := {}
+	var idle_jitter := 0.0
+	var idle_wheel_omega := 0.0
 	for surface: String in ["asphalt", "snow", "slush", "ice", "shoulder"]:
 		_vehicle.set_surface_probe(func(_position: Vector3) -> String: return surface)
 		_vehicle.reset_to(Transform3D(Basis.IDENTITY, Vector3(0.0, 500.8, 0.0)))
 		_vehicle.set_input(0.0, 0.0, 0.0, false)
 		for frame in 90:
 			await get_tree().physics_frame
+		if surface == "snow":
+			for frame in 60:
+				await get_tree().physics_frame
+				idle_jitter = maxf(idle_jitter, _vehicle.linear_velocity.length())
+				for wheel in _vehicle._wheels:
+					idle_wheel_omega = maxf(idle_wheel_omega, absf(wheel.angular_velocity))
+		_tracks.clear()
 		_vehicle.set_input(0.8, 0.0, 0.0, false)
 		for frame in 150:
 			await get_tree().physics_frame
 		var state := _vehicle.get_drive_state()
 		speeds[surface] = float(state["speed_mps"])
+		marks[surface] = _tracks.segment_count()
+		if surface in ["snow", "slush", "shoulder"] and int(marks[surface]) < 2:
+			_smoke_failures.append("no tyre marks while driving on %s" % surface)
+		if surface in ["ice", "asphalt"] and int(marks[surface]) != 0:
+			_smoke_failures.append("snow tracks emitted on %s" % surface)
 		if String(state["surface"]) != surface or float(state["speed_mps"]) < 1.0:
 			_smoke_failures.append("surface %s did not drive correctly: %s" % [surface, str(state["speed_mps"])])
 		if WRS2Vehicle.traction_slip_limit(WRS2Vehicle.friction_for_surface(surface), true) <= WRS2Vehicle.traction_slip_limit(WRS2Vehicle.friction_for_surface(surface), false):
 			_smoke_failures.append("drift traction control not looser on %s" % surface)
+	if idle_jitter > 0.35 or idle_wheel_omega > 2.0:
+		_smoke_failures.append("excessive idle jitter: speed %.2f wheel %.2f" % [idle_jitter, idle_wheel_omega])
 	if float(speeds["asphalt"]) <= float(speeds["ice"]):
 		_smoke_failures.append("surface grip: asphalt acceleration did not exceed ice")
 
@@ -1135,7 +1158,8 @@ func _smoke_surface_handling() -> Dictionary:
 	_vehicle.set_rut_probe(Callable(_world, "rut_at"))
 	_vehicle.reset_to(_world.spawn_transform(0, 5))
 	pad.queue_free()
-	return {"launch_speed_mps": speeds, "braking_distance_m": braking, "turns": turns}
+	return {"launch_speed_mps": speeds, "braking_distance_m": braking, "turns": turns,
+		"track_segments": marks, "idle_max_mps": idle_jitter, "idle_max_wheel_rad_s": idle_wheel_omega}
 
 
 ## Use real screen-touch events to hold down/brake, then let physics move the car.
