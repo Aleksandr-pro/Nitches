@@ -1243,6 +1243,8 @@ func _smoke_road_control() -> Dictionary:
 	_vehicle.set_input(0.0, 0.0, 0.0, false)
 	_vehicle.reset_to(_world.spawn_transform(0, 5))
 	_world.update_streaming(_vehicle.global_position)
+	for frame in 90:
+		await get_tree().physics_frame
 	return {"runs": results, "surface_midpoints_checked": checked_midpoints}
 
 
@@ -1559,8 +1561,18 @@ func _run_smoke() -> void:
 	# Check actual imported wheel hubs after driving, against their own contact
 	# points. This catches a model origin offset or wheels not following travel.
 	var visual_errors := _vehicle.visual_wheel_contact_errors()
+	# A moving car can briefly unload a wheel over a rut. Require all four to
+	# be checked in one real frame, but don't assume the exact last acceleration
+	# tick has four loaded wheels; continue steering on the road while sampling.
+	for frame in 45:
+		if visual_errors.size() >= 4:
+			break
+		_vehicle.set_input(0.0, 0.0, _autopilot_steer(), false)
+		await get_tree().physics_frame
+		visual_errors = _vehicle.visual_wheel_contact_errors()
+	_vehicle.set_input(0.0, 0.0, 0.0, false)
 	if visual_errors.size() < 4:
-		_smoke_failures.append("visual wheel contact: expected four grounded wheels, got %d" % visual_errors.size())
+		_smoke_failures.append("visual wheel contact: expected four grounded wheels within 45 frames, got %d" % visual_errors.size())
 	var visual_worst := 0.0
 	for error: float in visual_errors:
 		visual_worst = maxf(visual_worst, absf(error))
