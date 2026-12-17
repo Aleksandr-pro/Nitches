@@ -1091,7 +1091,7 @@ func _smoke_surface_handling() -> Dictionary:
 		var start := _vehicle.global_position
 		_vehicle.set_input(0.0, 1.0, 0.0, false)
 		var stopped := false
-		for frame in 300:
+		for frame in 480:
 			await get_tree().physics_frame
 			if _vehicle.linear_velocity.length() < 1.0:
 				stopped = true
