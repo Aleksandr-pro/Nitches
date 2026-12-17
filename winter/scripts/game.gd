@@ -1014,7 +1014,7 @@ func _smoke_reentry() -> Dictionary:
 			await get_tree().physics_frame
 			var info := _world.network.nearest(_vehicle.global_position, section)
 			if not info.is_empty():
-				best = minf(best, float(info["distance"]))
+				best = minf(best, _road_lateral_distance(_vehicle.global_position, info))
 			forward_speed = maxf(forward_speed, float(_vehicle.get_drive_state()["speed_mps"]))
 		_vehicle.set_input(0.0, 0.0, 0.0, false)
 		outcomes.append({"side": side, "closest_m": best, "max_speed_mps": forward_speed})
@@ -1184,9 +1184,28 @@ func _smoke_surface_handling() -> Dictionary:
 		"straight_snow": {"distance_m": straight_distance, "wander_m": straight_wander, "yaw_deg": rad_to_deg(straight_yaw)}}
 
 
+## Lateral distance, not the distance to a 10 m-spaced centreline sample.
+func _road_lateral_distance(position: Vector3, info: Dictionary) -> float:
+	var centre: Vector3 = info["pos"]
+	var heading: float = info["heading"]
+	var normal := Vector3(cos(heading), 0.0, -sin(heading))
+	return absf((position - centre).dot(normal))
+
+
 ## A real road, with the game's surface, ruts, slopes and collision. An
 ## autopilot steers around bends (it is never active in the playable game).
 func _smoke_road_control() -> Dictionary:
+	# Midpoints are exactly where radial distance gave an incorrect shoulder.
+	var checked_midpoints := 0
+	for step in range(1, 50, 4):
+		var points := _world.network.section_points(4)
+		var a: Vector3 = points[step]["pos"]
+		var b: Vector3 = points[step + 1]["pos"]
+		var midpoint := a.lerp(b, 0.5)
+		var surface := _world.network.surface_at(midpoint, 4)
+		checked_midpoints += 1
+		if surface != "snow":
+			_smoke_failures.append("road midpoint falsely classified as %s at step %d" % [surface, step])
 	var results: Array = []
 	_vehicle.set_drift_mode(false)
 	for section: int in [0, 4, 7]:
@@ -1210,7 +1229,7 @@ func _smoke_road_control() -> Dictionary:
 			await get_tree().physics_frame
 			var info := _world.network.nearest(_vehicle.global_position, section)
 			if not info.is_empty():
-				max_edge_ratio = maxf(max_edge_ratio, float(info["distance"]) / float(info["half_width"]))
+				max_edge_ratio = maxf(max_edge_ratio, _road_lateral_distance(_vehicle.global_position, info) / float(info["half_width"]))
 			var forward := absf(_vehicle.linear_velocity.dot(-_vehicle.global_basis.z))
 			var lateral := absf(_vehicle.linear_velocity.dot(_vehicle.global_basis.x))
 			if forward > 3.0:
@@ -1224,7 +1243,7 @@ func _smoke_road_control() -> Dictionary:
 	_vehicle.set_input(0.0, 0.0, 0.0, false)
 	_vehicle.reset_to(_world.spawn_transform(0, 5))
 	_world.update_streaming(_vehicle.global_position)
-	return {"runs": results}
+	return {"runs": results, "surface_midpoints_checked": checked_midpoints}
 
 
 ## Use real screen-touch events to hold down/brake, then let physics move the car.
@@ -1497,7 +1516,7 @@ func _run_smoke() -> void:
 		var info := _world.network.nearest(_vehicle.global_position,
 			_world.get_hint_section())
 		if not info.is_empty():
-			worst_offset = maxf(worst_offset, float(info["distance"]))
+			worst_offset = maxf(worst_offset, _road_lateral_distance(_vehicle.global_position, info))
 			if i % 30 == 0:
 				print("[wrs2-smoke] drive %3d: speed=%.1f km/h offset=%.1f m y=%.2f grounded=%d"
 					% [i, absf(float(step_state.get("speed_kmh", 0.0))),
