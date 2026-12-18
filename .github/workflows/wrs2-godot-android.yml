@@ -280,11 +280,11 @@ jobs:
           grep -F "[wrs2-smoke] PASS" "$RUNNER_TEMP/wrs2-logs/pack-smoke.log"
           # The exported pack must carry the baked art and audio, not just code.
           strings "$PACK_PATH" > "$RUNNER_TEMP/wrs2-logs/pack-strings.txt"
-          for asset in snow_albedo asphalt_albedo ice_albedo slush_albedo bark_albedo needles_albedo engine_loop tire_snow_loop wind_loop; do
+          for asset in heights.bin map.json grass.rgba street.rgba engine_loop wind_loop; do
             grep -q "$asset" "$RUNNER_TEMP/wrs2-logs/pack-strings.txt" \
               || { echo "Exported pack is missing $asset" >&2; exit 1; }
           done
-          echo "Exported pack contains every baked texture and audio loop"
+          echo "Exported pack contains the city data, textures and audio"
           if grep -E "SCRIPT ERROR|\[wrs2-smoke\] FAIL|WRS-2 runtime error" "$RUNNER_TEMP/wrs2-logs/pack-smoke.log"; then
             echo "Exported Godot pack is missing runtime data or reported a fatal problem" >&2
             exit 1
@@ -466,7 +466,7 @@ jobs:
           set -euo pipefail
           VER=$(grep -m1 'version/name=' winter/export_presets.cfg | sed 's/.*="//; s/"//')
           cat > "$RUNNER_TEMP/PC-README.txt" <<EOF
-          WRS-2 ${VER} — зимняя дорога (ПК-версия, та же игра, что на телефоне)
+          WRS-2 ${VER} — городская карта (ПК-версия, та же игра, что на телефоне)
 
           ЗАПУСК
           Windows: запустите WRS2.exe. Сборка не подписана, поэтому SmartScreen
@@ -478,7 +478,6 @@ jobs:
           W / стрелка вверх — газ, S / стрелка вниз — тормоз
           A / D или стрелки влево-вправо — руль
           SPACE — ручник (срыв задней оси)
-          T — включить/выключить режим дрифта
           C — камера (погоня / капот / высокая), R — вернуть машину на дорогу
           На телефоне: большой руль слева, газ и тормоз справа, круглая кнопка
           дрифта между ними.
@@ -526,8 +525,6 @@ jobs:
           set -euo pipefail
           VER=$(grep -m1 'version/name=' winter/export_presets.cfg | sed 's/.*="//; s/"//')
           TAG="wrs2-${VER}-${{ github.run_number }}-${{ github.run_attempt }}"
-          python3 winter/tools/prepare_content_update.py
-          CONTENT_VERSION=$(python3 -c 'import json; print(json.load(open("WRS2-content-manifest.json"))["version"])')
           # The attempt is part of the tag because a re-run keeps the run number:
           # a second attempt used to collide with the release the first attempt
           # had already published, and the build failed at the last step after a
@@ -539,31 +536,13 @@ jobs:
           done
           gh release create "$TAG" --draft \
             --title "WRS-2 ${VER} — Android + Windows + Linux" \
-            --notes "Зимняя дорога WRS-2. Постоянные ссылки: APK — https://github.com/${{ github.repository }}/releases/latest/download/WRS2.apk ; Windows — https://github.com/${{ github.repository }}/releases/latest/download/WRS2-windows.zip ; Linux — https://github.com/${{ github.repository }}/releases/latest/download/WRS2-linux.zip" \
+            --notes "Городская карта WRS-2. Постоянные ссылки: APK — https://github.com/${{ github.repository }}/releases/latest/download/WRS2.apk ; Windows — https://github.com/${{ github.repository }}/releases/latest/download/WRS2-windows.zip ; Linux — https://github.com/${{ github.repository }}/releases/latest/download/WRS2-linux.zip" \
             "${{ env.APK_PATH }}" \
             WRS2-windows.zip \
-            WRS2-linux.zip \
-            WRS2-content-manifest.json \
-            "WRS2-content-v${CONTENT_VERSION}.json"
+            WRS2-linux.zip
           REL_ID=$(gh api "repos/${{ github.repository }}/releases?per_page=30" --jq ".[] | select(.tag_name==\"$TAG\" and .draft) | .id" | head -1)
           test -n "$REL_ID"
           gh api -X PATCH "repos/${{ github.repository }}/releases/$REL_ID" -F draft=false
           gh api "repos/${{ github.repository }}/releases?per_page=30" \
             --jq '[.[] | select((.tag_name | startswith("wrs2-")) and .tag_name != "wrs2-content")] | .[3:] | .[].id' \
             | while read -r old; do gh api -X DELETE "repos/${{ github.repository }}/releases/$old" || true; done
-
-      - name: Verify live content update download
-        run: |
-          set -euo pipefail
-          set +e
-          timeout 65 "$GODOT_BIN" --headless --path "$PROJECT_PATH" \
-            --script res://tools/test_content_network.gd > "$RUNNER_TEMP/update-network.log" 2>&1
-          result=$?
-          set -e
-          cat "$RUNNER_TEMP/update-network.log"
-          key=$(grep '\[wrs2-update\]' "$RUNNER_TEMP/update-network.log" | tail -2 | tr '\n' ' ' || true)
-          if [ "$result" -ne 0 ] || ! grep -q '\[wrs2-update\] PASS' "$RUNNER_TEMP/update-network.log"; then
-            echo "::error title=WRS-2 updater network test::${key:-No result; inspect the network test step.}"
-            exit 1
-          fi
-          echo "::notice title=WRS-2 updater network test::$key"
