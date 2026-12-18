@@ -167,13 +167,43 @@ func _smoke_test() -> void:
 	var block := Vector3(float(city["ox"]) + 50.0, float(city["y"]) + 4.0, float(city["oz"]) + 50.0)
 	if _world.surface_at(block) != "grass":
 		failures.append("city block is not distinct from street")
-	# A horizontal ray through an exported building proves buildings are solid.
-	var buildings := (_world.get_node_or_null("Buildings") as StaticBody3D)
-	if buildings == null:
-		failures.append("building collision missing")
+	# Horizontal ray through a known imported building, not merely a node test.
+	var sample: Dictionary = _world.building_probe
+	if sample.is_empty():
+		failures.append("no imported building sample")
+	else:
+		var centre: Vector3 = sample["position"]
+		var extent: Vector3 = sample["scale"]
+		var mid := centre + Vector3.UP * minf(extent.y * 0.5, 8.0)
+		var query := PhysicsRayQueryParameters3D.create(mid + Vector3.LEFT * (extent.x * 0.5 + 3.0), mid, 1, [_vehicle.get_rid()])
+		var building_hit := space.intersect_ray(query)
+		if building_hit.is_empty() or String((building_hit["collider"] as Node).name) != "Buildings":
+			failures.append("imported building did not block ray")
+	# Test real suspension and motion on streets of two other towns. Teleports
+	# select test starts; these short runs do not claim an end-to-end map drive.
+	var town_runs: Array = []
+	for index: int in [1, 2]:
+		var town: Dictionary = _world.data["cities"][index]
+		var start_pos := Vector3(float(town["cx"]) - 100.0, float(town["y"]) + 0.85,
+			float(town["oz"]) + roundf(float(town["nz"]) / 2.0) * 100.0)
+		_world._ensure_area(start_pos, true)
+		_vehicle.reset_to(Transform3D(Basis.looking_at(Vector3.RIGHT, Vector3.UP), start_pos))
+		_vehicle.set_input(0.0, 0.0, 0.0, false)
+		for frame in 105:
+			await get_tree().physics_frame
+		var grounded := _vehicle.get_grounded_wheel_count()
+		var town_start := _vehicle.global_position
+		_vehicle.set_input(0.55, 0.0, 0.0, false)
+		for frame in 120:
+			await get_tree().physics_frame
+		_vehicle.set_input(0.0, 0.0, 0.0, false)
+		var town_travel := town_start.distance_to(_vehicle.global_position)
+		town_runs.append({"name": town["name"], "grounded": grounded, "travel_m": town_travel})
+		if grounded < 4 or town_travel < 2.0:
+			failures.append("town %d lacks drivable street" % index)
 	var stats := {"cities": _world.data["cities"].size(), "road_bins": _world._surface_bins.size(),
 		"spawn": str(spawn.origin), "travel_m": travel, "peak_speed_mps": peak_speed,
-		"grounded": _vehicle.get_grounded_wheel_count(), "tiles": _world._tiles.size()}
+		"grounded": _vehicle.get_grounded_wheel_count(), "tiles": _world._tiles.size(), "town_runs": town_runs}
 	if int(stats["cities"]) != 6 or int(stats["road_bins"]) < 20:
 		failures.append("imported map incomplete")
 	if failures.is_empty():

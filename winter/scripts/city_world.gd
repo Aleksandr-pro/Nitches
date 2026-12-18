@@ -18,7 +18,9 @@ var _pending: Array[Vector2i] = []
 var _last_tile := Vector2i(-100, -100)
 var _surface_bins := {}
 var _cities: Array = []
-var _ground_material: StandardMaterial3D
+var _ground_material: Material
+var _tree_bins := {}
+var building_probe: Dictionary = {}
 var _sun: DirectionalLight3D
 var _water: MeshInstance3D
 
@@ -43,6 +45,7 @@ func build() -> bool:
 	_index_roads()
 	_build_roads()
 	_build_city()
+	_index_trees()
 	_build_nature()
 	data.erase("nature")
 	data.erase("buildings")
@@ -160,6 +163,41 @@ func _ensure_area(p: Vector3, immediate: bool) -> void:
 					else:
 						_pending.append(key)
 
+func _terrain_material() -> ShaderMaterial:
+	# The source map blends grass, rock, beach and mountain snow by height and
+	# slope. Keep that composition instead of painting the whole island green.
+	var shader := Shader.new()
+	shader.code = """
+shader_type spatial;
+render_mode cull_disabled;
+uniform sampler2D grass_tex : source_color, repeat_enable, filter_linear_mipmap;
+uniform sampler2D rock_tex : source_color, repeat_enable, filter_linear_mipmap;
+uniform sampler2D sand_tex : source_color, repeat_enable, filter_linear_mipmap;
+varying vec3 world_pos;
+varying float upness;
+void vertex() {
+  world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+  upness = normalize(MODEL_NORMAL_MATRIX * NORMAL).y;
+}
+void fragment() {
+  vec3 grass = texture(grass_tex, world_pos.xz / 35.0).rgb;
+  vec3 rock = texture(rock_tex, world_pos.xz / 40.0).rgb;
+  vec3 sand = texture(sand_tex, world_pos.xz / 28.0).rgb;
+  float rock_weight = max(1.0 - smoothstep(0.66, 0.86, upness), smoothstep(250.0, 400.0, world_pos.y) * 0.65);
+  float sand_weight = 1.0 - smoothstep(1.6, 4.2, world_pos.y);
+  float snow_weight = smoothstep(420.0, 480.0, world_pos.y) * smoothstep(0.55, 0.82, upness);
+  ALBEDO = mix(mix(mix(grass, rock, rock_weight), sand, sand_weight), vec3(0.85, 0.89, 0.93), snow_weight);
+  ROUGHNESS = 0.96;
+}
+"""
+	var mat := ShaderMaterial.new()
+	mat.shader = shader
+	mat.set_shader_parameter("grass_tex", _textures.get("grass"))
+	mat.set_shader_parameter("rock_tex", _textures.get("rock"))
+	mat.set_shader_parameter("sand_tex", _textures.get("sand"))
+	return mat
+
+
 func _build_terrain(tile: Vector2i) -> void:
 	var root := Node3D.new()
 	root.name = "Terrain_%d_%d" % [tile.x, tile.y]
@@ -203,8 +241,7 @@ func _build_terrain(tile: Vector2i) -> void:
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	if _ground_material == null:
-		_ground_material = _material(Color.WHITE, "grass")
-		_ground_material.vertex_color_use_as_albedo = true
+		_ground_material = _terrain_material()
 	var visual := MeshInstance3D.new()
 	visual.mesh = mesh
 	visual.material_override = _ground_material
@@ -214,6 +251,7 @@ func _build_terrain(tile: Vector2i) -> void:
 	for i in indices.size():
 		faces[i] = vertices[indices[i]]
 	_add_collision(root, faces, "Ground")
+	_add_tree_colliders(root, tile)
 	add_child(root)
 	_tiles[tile] = root
 
@@ -330,21 +368,57 @@ func _multimesh(parent: Node, source: Array, mesh: Mesh, material: Material, off
 func _build_city() -> void:
 	var box := BoxMesh.new()
 	var roof := _roof_mesh()
-	var mat := _material(Color.WHITE)
+	var mat := _material(Color.WHITE, "facade")
 	mat.vertex_color_use_as_albedo = true
+	var roof_mat := _material(Color.WHITE)
+	roof_mat.vertex_color_use_as_albedo = true
 	var building_faces := PackedVector3Array()
 	var box_faces := box.get_faces()
 	for group: Dictionary in data["buildings"]:
 		var kind := String(group["type"])
 		var instances: Array = group["instances"]
-		_multimesh(self, instances, roof if kind == "roof" else box, mat, kind != "roof")
+		_multimesh(self, instances, roof if kind == "roof" else box, roof_mat if kind == "roof" else mat, kind != "roof")
 		if kind != "building":
 			continue
 		for values: Array in instances:
+			if building_probe.is_empty():
+				building_probe = {"position": Vector3(values[0], values[1], values[2]), "scale": Vector3(values[3], values[4], values[5])}
 			var transform := _instance_transform(values, float(values[4]) * 0.5)
 			for v in box_faces:
 				building_faces.append(transform * v)
 	_add_collision(self, building_faces, "Buildings")
+
+func _index_trees() -> void:
+	# Near the car, tree trunks get one batched collider per terrain tile.
+	# Visual trees remain instanced; no individual scene node per tree.
+	for group: Dictionary in data["nature"]:
+		if String(group["type"]) not in ["pine", "broadleaf"]:
+			continue
+		for values: Array in group["instances"]:
+			var p := Vector3(values[0], values[1], values[2])
+			var tile := _tile_for(p)
+			if not _tree_bins.has(tile):
+				_tree_bins[tile] = []
+			_tree_bins[tile].append([p, float(values[3]), float(values[4])])
+
+func _add_tree_colliders(root: Node3D, tile: Vector2i) -> void:
+	var trees: Array = _tree_bins.get(tile, [])
+	if trees.is_empty():
+		return
+	var box := BoxMesh.new()
+	var cube := box.get_faces()
+	var faces := PackedVector3Array()
+	faces.resize(cube.size() * trees.size())
+	var cursor := 0
+	for tree: Array in trees:
+		var p: Vector3 = tree[0]
+		var width := maxf(0.35, float(tree[1]) * 1.05)
+		var h := maxf(2.0, float(tree[2]) * 4.0)
+		var t := Transform3D(Basis.from_scale(Vector3(width, h, width)), p + Vector3.UP * (h * 0.5))
+		for v in cube:
+			faces[cursor] = t * v
+			cursor += 1
+	_add_collision(root, faces, "TreeTrunks")
 
 func _build_nature() -> void:
 	var prototype: Dictionary = data["prototypes"]
