@@ -260,7 +260,7 @@ func _smoke_test() -> void:
 			if tangent.length() < 0.5:
 				continue
 			var side := Vector3(-tangent.z, 0.0, tangent.x)
-			for offset in [14.0, -14.0, 20.0, -20.0, 26.0, -26.0]:
+			for offset: float in [14.0, -14.0, 20.0, -20.0, 26.0, -26.0]:
 				var candidate := Vector3(float(xs[i]), 0.0, float(zs[i])) + side * offset
 				if _world.surface_at(candidate) == "dirt" and _world.surface_at(candidate + tangent * 8.0) == "dirt":
 					candidate.y = _world.height_at(candidate.x, candidate.z) + 0.9
