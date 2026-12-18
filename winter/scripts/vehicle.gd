@@ -723,20 +723,16 @@ func _apply_tyre_forces(delta: float, forward: Vector3, up: Vector3,
 				var over := clampf((driven_slip - tc_limit) / 0.85, 0.0, 1.0)
 				drive_torque *= 1.0 - over * 0.94
 		var brake_torque := (0.0 if _reverse_drive else _brake) * MAX_BRAKE_TORQUE
+		# ABS: a locked wheel produces almost no lateral grip, so the car goes
+		# straight on. Release some brake torque when the wheel stops turning.
+		if absf(v_long) > 2.0 and slip * signf(v_long) < -0.55:
+			var lockup := clampf((-slip * signf(v_long) - 0.55) / 1.2, 0.0, 1.0)
+			brake_torque *= 1.0 - lockup * 0.85
 		if _handbrake and not wheel.front:
 			brake_torque += HANDBRAKE_TORQUE
 		# Tyre reaction: the force the tyre makes resists the wheel's rotation.
 		var tyre_reaction := fx * WHEEL_RADIUS
 		var net_torque := drive_torque - tyre_reaction
-		# Predict the end-of-tick wheel speed and limit service-brake torque
-		# before it locks the wheel. At 60 Hz a 3100 Nm step can otherwise
-		# reverse a wheel in a single frame, making the ABS react too late.
-		# Handbrake remains independent and can deliberately lock the rear.
-		if not _handbrake and brake_torque > 0.0 and absf(v_long) > 2.0:
-			var predicted := wheel.angular_velocity + net_torque / WHEEL_INERTIA * delta
-			var desired := 0.78 * absf(v_long) / WHEEL_RADIUS
-			var available := maxf(predicted * signf(v_long) - desired, 0.0)
-			brake_torque = minf(brake_torque, available * WHEEL_INERTIA / maxf(delta, 0.001))
 		# Apply drive and road reaction first; the brake impulse must only remove
 		# angular momentum. A signed Euler torque can overshoot zero at 60 Hz and
 		# spin a braking wheel backwards on the next frame.
