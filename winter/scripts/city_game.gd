@@ -308,13 +308,19 @@ func _handling_benchmark() -> Dictionary:
 	_vehicle.linear_velocity = Vector3(0.0, 0.0, -steer_speed)
 	for wheel in _vehicle._wheels:
 		wheel.angular_velocity = steer_speed / WRS2Vehicle.WHEEL_RADIUS
+	var turn_start := _vehicle.global_position
 	_vehicle.set_input(0.20, 0.0, 1.0, false)
 	for frame in 180:
 		await get_tree().physics_frame
 	var forward := -_vehicle.global_transform.basis.z
 	var heading := rad_to_deg(atan2(forward.x, -forward.z))
+	var turn_end := _vehicle.global_position
+	var chord := Vector2(turn_end.x - turn_start.x, turn_end.z - turn_start.z).length()
+	var denominator := 2.0 * absf(sin(deg_to_rad(heading) * 0.5))
+	var approx_radius := chord / maxf(denominator, 0.001)
 	_vehicle.set_input(0.0, 0.0, 0.0, false)
 	return {"braking_start_kmh": initial_speed * 3.6,
 		"braking_end_mps": brake_end_speed,
 		"braking_stopped": stopped, "braking_distance_m": brake_start.distance_to(brake_end),
-		"braking_time_s": float(brake_frames) / 60.0, "steer_heading_deg": heading}
+		"braking_time_s": float(brake_frames) / 60.0, "steer_heading_deg": heading,
+		"steer_chord_m": chord, "steer_approx_radius_m": approx_radius}
