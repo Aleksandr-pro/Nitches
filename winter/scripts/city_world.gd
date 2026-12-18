@@ -466,7 +466,17 @@ func _build_nature() -> void:
 	for group: Dictionary in data["nature"]:
 		var kind := String(group["type"])
 		var mat: Material = tree_mat if kind in ["pine", "broadleaf"] else (rock_mat if kind == "rock" else bush_mat)
-		_multimesh(self, group["instances"], meshes[kind], mat)
+		# One island-wide MultiMesh is always visible when any part of its
+		# bounding box is on screen. Bin instances so frustum culling can
+		# reject off-screen scenery without removing any source objects.
+		var bins := {}
+		for values: Array in group["instances"]:
+			var key := _tile_for(Vector3(float(values[0]), 0.0, float(values[2])))
+			if not bins.has(key):
+				bins[key] = []
+			bins[key].append(values)
+		for key: Vector2i in bins:
+			_multimesh(self, bins[key], meshes[kind], mat)
 
 func _index_roads() -> void:
 	for chain: Dictionary in data.get("chains", []):

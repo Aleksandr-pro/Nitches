@@ -457,11 +457,15 @@ func _handling_benchmark() -> Dictionary:
 	var opposite_turn: Dictionary = await _benchmark_turn_circle(pose, -1.0)
 	var high_speed_turn: Dictionary = await _benchmark_high_speed(pose, 0.25)
 	var opposite_step: Dictionary = await _benchmark_high_speed(pose, -0.25)
+	var full_50: Dictionary = await _benchmark_high_speed(pose, 1.0, 50.0)
+	var full_90: Dictionary = await _benchmark_high_speed(pose, 1.0, 90.0)
+	var full_90_left: Dictionary = await _benchmark_high_speed(pose, -1.0, 90.0)
 	var asphalt_50: Dictionary = await _benchmark_surface_braking(pose, "asphalt")
 	var grass_braking: Dictionary = await _benchmark_surface_braking(pose, "grass")
 	_vehicle.set_input(0.0, 0.0, 0.0, false)
 	return {"low_speed_circle": low_speed_turn, "opposite_circle": opposite_turn,
 		"high_speed_step": high_speed_turn, "opposite_step": opposite_step,
+		"full_50": full_50, "full_90": full_90, "full_90_left": full_90_left,
 		"grass_braking": grass_braking, "asphalt_50_braking": asphalt_50,
 		"braking_start_kmh": initial_speed * 3.6,
 		"braking_end_mps": brake_end_speed,
@@ -522,12 +526,12 @@ func _benchmark_turn_circle(pose: Transform3D, direction: float) -> Dictionary:
 
 # A repeatable 90 km/h steering step followed by release; no claim that the
 # step is a standard manoeuvre or proves subjective safety/stability.
-func _benchmark_high_speed(pose: Transform3D, steer: float) -> Dictionary:
+func _benchmark_high_speed(pose: Transform3D, steer: float, speed_kmh: float = 90.0) -> Dictionary:
 	_vehicle.set_input(0.0, 0.0, 0.0, false)
 	_vehicle.reset_to(pose)
 	for frame in 120:
 		await get_tree().physics_frame
-	var speed := 25.0
+	var speed := speed_kmh / 3.6
 	_vehicle.linear_velocity = Vector3(0.0, 0.0, -speed)
 	for wheel in _vehicle._wheels:
 		wheel.angular_velocity = speed / WRS2Vehicle.WHEEL_RADIUS

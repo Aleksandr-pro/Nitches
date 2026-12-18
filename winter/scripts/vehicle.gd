@@ -469,6 +469,20 @@ func _physics_process(delta: float) -> void:
 	# low-speed circle; tune against the full-circle benchmark, not a chord.
 	var parking_blend := clampf(1.0 - speed_kmh / 45.0, 0.0, 1.0)
 	lock += 0.14 * parking_blend * parking_blend
+	# Digital buttons otherwise demand several g at speed with one press.
+	# Limit the steering request using a conservative lateral-acceleration
+	# budget, while leaving the tyre model and its friction circle in charge.
+	# Do not alter parking lock, drift mode, handbrake or airborne controls.
+	if not _drift_mode and not _handbrake and _count_grounded() >= 2 and speed_kmh > 20.0:
+		var grip_sum := 0.0
+		var contacts := 0
+		for wheel in _wheels:
+			if wheel.grounded:
+				grip_sum += friction_for_surface(wheel.surface)
+				contacts += 1
+		var lateral_accel := 9.8 * minf(grip_sum / float(contacts), 1.0) * 0.75
+		var grip_lock := atan(lateral_accel * WHEELBASE / maxf(_speed_mps * _speed_mps, 1.0))
+		lock = minf(lock, grip_lock)
 	var target_angle := _steer * lock
 	# Drift assist steers gently into the actual lateral slide. It only works
 	# while travelling forwards and on the ground, and never applies yaw torque:
