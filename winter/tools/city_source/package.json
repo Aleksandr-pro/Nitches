@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": { "export": "tsx export_map.ts" },
+  "dependencies": { "three": "0.187.0", "tsx": "4.20.6" }
+}

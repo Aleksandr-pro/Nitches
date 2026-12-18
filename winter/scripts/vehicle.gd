@@ -107,6 +107,7 @@ const MU_SNOW := 0.80
 const MU_SLUSH := 0.60
 const MU_ICE := 0.32
 const MU_SHOULDER := 0.65
+const MU_GRASS := 0.70
 ## Lateral grip as a fraction of longitudinal: tyres always corner a little
 ## worse than they brake.
 const LATERAL_MU_SCALE := 0.98
@@ -409,6 +410,8 @@ static func friction_for_surface(surface: String) -> float:
 			return MU_SLUSH
 		"shoulder":
 			return MU_SHOULDER
+		"grass":
+			return MU_GRASS
 		_:
 			return MU_SNOW
 

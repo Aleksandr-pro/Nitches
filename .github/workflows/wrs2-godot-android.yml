@@ -51,6 +51,7 @@ jobs:
           # corner radius, gradient, elevation drift, self-crossing) are checked
           # here in under a second instead of waiting for the 6-minute Godot run.
           python3 winter/tools/validate_road.py
+          python3 winter/tools/validate_city_data.py
           python3 winter/tools/generate_winter_textures.py
           python3 winter/tools/generate_winter_audio.py
           test -s winter/assets/textures/snow_albedo.png

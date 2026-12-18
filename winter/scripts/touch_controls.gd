@@ -355,6 +355,8 @@ func _surface_label() -> String:
 			return "КАША"
 		"shoulder":
 			return "ОБОЧИНА"
+		"grass":
+			return "ГРУНТ"
 		_:
 			return "СНЕГ"
 
