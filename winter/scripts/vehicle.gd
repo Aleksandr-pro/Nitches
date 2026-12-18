@@ -739,8 +739,35 @@ func _apply_tyre_forces(delta: float, forward: Vector3, up: Vector3,
 		# Apply drive and road reaction first; the brake impulse must only remove
 		# angular momentum. A signed Euler torque can overshoot zero at 60 Hz and
 		# spin a braking wheel backwards on the next frame.
-		wheel.angular_velocity = integrate_braked_wheel(
-			wheel.angular_velocity, net_torque, brake_torque, delta)
+		if _brake > 0.01 and not _reverse_drive and not _handbrake and _throttle < 0.05 and absf(v_long) > 2.0:
+			# A 60 Hz chassis step is too coarse for a light wheel under braking:
+			# force is computed from an entire tick of stale slip and the wheel
+			# alternates between lock and recovery. Integrate wheel inertia and
+			# the same tyre curve in short substeps; average forces on the body.
+			# The combined force still fits inside this wheel's friction circle.
+			var sub_dt := delta / 8.0
+			var omega := wheel.angular_velocity
+			var fx_sum := 0.0
+			var lateral_budget := sqrt(maxf(max_force * max_force - fy * fy, 0.0))
+			for substep in 8:
+				var sub_surface := omega * WHEEL_RADIUS
+				var sub_slip := clampf((sub_surface - v_long) / reference, -3.0, 3.0)
+				var sub_fx := sin(1.65 * atan(10.0 * sub_slip)) * max_force
+				var sub_stable := absf(sub_surface - v_long) * WHEEL_INERTIA / (WHEEL_RADIUS * WHEEL_RADIUS * maxf(sub_dt, 0.00001))
+				sub_fx = clampf(sub_fx, -minf(sub_stable, lateral_budget), minf(sub_stable, lateral_budget))
+				var sub_brake := _brake * MAX_BRAKE_TORQUE
+				if sub_slip * signf(v_long) < -0.55:
+					var locked := clampf((-sub_slip * signf(v_long) - 0.55) / 1.2, 0.0, 1.0)
+					sub_brake *= 1.0 - locked * 0.85
+				omega = integrate_braked_wheel(omega, drive_torque - sub_fx * WHEEL_RADIUS, sub_brake, sub_dt)
+				fx_sum += sub_fx
+			var averaged_fx := fx_sum / 8.0
+			apply_force(wheel_forward * (averaged_fx - fx), contact_offset)
+			wheel.longitudinal_force = averaged_fx
+			wheel.angular_velocity = omega
+		else:
+			wheel.angular_velocity = integrate_braked_wheel(
+				wheel.angular_velocity, net_torque, brake_torque, delta)
 		wheel.spin_angle = wrapf(wheel.spin_angle - wheel.angular_velocity * delta, -TAU, TAU)
 
 
