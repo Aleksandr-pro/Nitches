@@ -111,6 +111,8 @@ const MU_SLUSH := 0.60
 const MU_ICE := 0.32
 const MU_SHOULDER := 0.65
 const MU_GRASS := 0.70
+# Game calibration for compacted roadside dirt, not a measured coefficient.
+const MU_DIRT := 0.65
 ## Lateral grip as a fraction of longitudinal: tyres always corner a little
 ## worse than they brake.
 const LATERAL_MU_SCALE := 0.98
@@ -415,6 +417,8 @@ static func friction_for_surface(surface: String) -> float:
 			return MU_SHOULDER
 		"grass":
 			return MU_GRASS
+		"dirt":
+			return MU_DIRT
 		_:
 			return MU_SNOW
 

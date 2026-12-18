@@ -11,6 +11,9 @@ with (root / 'map.json').open(encoding='utf-8') as handle:
 assert data['format'] == 1 and data['size_m'] == 8000 and data['segments'] == 1280
 raw = (root / 'heights.bin').read_bytes()
 assert len(raw) == (data['segments'] + 1) ** 2 * 4
+mask = (root / 'road_dirt.bin').read_bytes()
+assert len(mask) == (data['segments'] + 1) ** 2
+assert set(mask) == {0, 1} and sum(mask) == 20863
 heights = struct.iter_unpack('<f', raw)
 assert all(math.isfinite(item[0]) for item in heights)
 assert len(data['cities']) == 6

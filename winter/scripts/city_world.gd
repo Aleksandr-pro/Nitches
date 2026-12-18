@@ -13,6 +13,7 @@ const TILE := 500.0
 const TILE_STEPS := 80
 const ACTIVE_RADIUS := 2
 var _heights := PackedFloat32Array()
+var _road_dirt := PackedByteArray()
 var data: Dictionary
 var _textures := {}
 var _tiles := {}
@@ -32,6 +33,10 @@ func build() -> bool:
 		push_error("City map: missing or invalid height field")
 		return false
 	_heights = hbytes.to_float32_array()
+	_road_dirt = FileAccess.get_file_as_bytes(ROOT + "road_dirt.bin")
+	if _road_dirt.size() != SIDE * SIDE:
+		push_error("City map: missing or invalid road dirt mask")
+		return false
 	var text := FileAccess.get_file_as_string(ROOT + "map.json")
 	var parsed: Variant = JSON.parse_string(text)
 	if not parsed is Dictionary:
@@ -175,9 +180,12 @@ render_mode cull_disabled;
 uniform sampler2D grass_tex : source_color, repeat_enable, filter_linear_mipmap;
 uniform sampler2D rock_tex : source_color, repeat_enable, filter_linear_mipmap;
 uniform sampler2D sand_tex : source_color, repeat_enable, filter_linear_mipmap;
+uniform sampler2D dirt_tex : source_color, repeat_enable, filter_linear_mipmap;
+varying float road_dirt;
 varying vec3 world_pos;
 varying float upness;
 void vertex() {
+  road_dirt = COLOR.a;
   world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
   upness = normalize(MODEL_NORMAL_MATRIX * NORMAL).y;
 }
@@ -185,6 +193,8 @@ void fragment() {
   vec3 grass = texture(grass_tex, world_pos.xz / 35.0).rgb;
   vec3 rock = texture(rock_tex, world_pos.xz / 40.0).rgb;
   vec3 sand = texture(sand_tex, world_pos.xz / 28.0).rgb;
+  vec3 dirt = texture(dirt_tex, world_pos.xz / 19.0).rgb;
+  grass = mix(grass, dirt, road_dirt * 0.55);
   float rock_weight = max(1.0 - smoothstep(0.66, 0.86, upness), smoothstep(250.0, 400.0, world_pos.y) * 0.65);
   float sand_weight = 1.0 - smoothstep(1.6, 4.2, world_pos.y);
   float snow_weight = smoothstep(420.0, 480.0, world_pos.y) * smoothstep(0.55, 0.82, upness);
@@ -197,6 +207,7 @@ void fragment() {
 	mat.set_shader_parameter("grass_tex", _textures.get("grass"))
 	mat.set_shader_parameter("rock_tex", _textures.get("rock"))
 	mat.set_shader_parameter("sand_tex", _textures.get("sand"))
+	mat.set_shader_parameter("dirt_tex", _textures.get("dirt"))
 	return mat
 
 
@@ -225,6 +236,7 @@ func _build_terrain(tile: Vector2i) -> void:
 				c = Color(1.8, 1.5, 1.05)
 			elif n.y < 0.78 or y > 260.0:
 				c = Color(1.5, 1.45, 1.4)
+			c.a = float(_dirt_mask_at(px, pz))
 			colours.append(c)
 	indices.resize(TILE_STEPS * TILE_STEPS * 6)
 	var ii := 0
@@ -475,6 +487,12 @@ func _index_roads() -> void:
 						_surface_bins[key] = []
 					_surface_bins[key].append(entry)
 
+# The source generator uses the lower-left sample at its 6.25 m grid spacing.
+func _dirt_mask_at(x: float, z: float) -> int:
+	var gx := clampi(int(floor((x + 4000.0) / CELL)), 0, GRID - 1)
+	var gz := clampi(int(floor((z + 4000.0) / CELL)), 0, GRID - 1)
+	return int(_road_dirt[gz * SIDE + gx])
+
 func surface_at(pos: Vector3) -> String:
 	for city: Dictionary in _cities:
 		var x := pos.x - float(city["ox"])
@@ -489,4 +507,12 @@ func surface_at(pos: Vector3) -> String:
 		var closest := Geometry2D.get_closest_point_to_segment(p, entry[0], entry[1])
 		if p.distance_squared_to(closest) <= float(entry[2]) * float(entry[2]):
 			return "asphalt"
+	# Dirt in the source is road-carve terrain, after road/city, sand and
+	# steep/high ground have been excluded. It is not a new road network.
+	var h := height_at(pos.x, pos.z)
+	if h >= 3.2 and h <= 430.0:
+		var dx := height_at(pos.x + 3.125, pos.z) - height_at(pos.x - 3.125, pos.z)
+		var dz := height_at(pos.x, pos.z + 3.125) - height_at(pos.x, pos.z - 3.125)
+		if Vector2(dx, dz).length() / 6.25 <= 0.75 and _dirt_mask_at(pos.x, pos.z) != 0:
+			return "dirt"
 	return "grass"

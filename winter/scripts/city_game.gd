@@ -247,6 +247,65 @@ func _smoke_test() -> void:
 		road_runs.append({"kind": chain["kind"], "grounded": grounded, "travel_m": road_travel, "contact_error_m": error})
 		if grounded < 3 or road_travel < 2.0:
 			failures.append("intercity road %d not drivable" % chain_index)
+	# Find a source-derived roadside dirt patch and run on real streamed
+	# collision. This is a short manoeuvre after a teleport, not a full route.
+	var dirt_sample := Vector3.ZERO
+	var dirt_direction := Vector3.ZERO
+	var found_dirt := false
+	for chain: Dictionary in _world.data["chains"]:
+		var xs: Array = chain["x"]
+		var zs: Array = chain["z"]
+		for i in range(2, xs.size() - 2, 4):
+			var tangent := Vector3(float(xs[i + 1]) - float(xs[i - 1]), 0.0, float(zs[i + 1]) - float(zs[i - 1])).normalized()
+			if tangent.length() < 0.5:
+				continue
+			var side := Vector3(-tangent.z, 0.0, tangent.x)
+			for offset in [14.0, -14.0, 20.0, -20.0, 26.0, -26.0]:
+				var candidate := Vector3(float(xs[i]), 0.0, float(zs[i])) + side * offset
+				if _world.surface_at(candidate) == "dirt" and _world.surface_at(candidate + tangent * 8.0) == "dirt":
+					candidate.y = _world.height_at(candidate.x, candidate.z) + 0.9
+					dirt_sample = candidate
+					dirt_direction = tangent
+					found_dirt = true
+					break
+			if found_dirt:
+				break
+		if found_dirt:
+			break
+	var dirt_run := {"found": found_dirt}
+	if not found_dirt:
+		failures.append("no usable source dirt verge found")
+	else:
+		_world._ensure_area(dirt_sample, true)
+		_vehicle.reset_to(Transform3D(Basis.looking_at(dirt_direction, Vector3.UP), dirt_sample))
+		_vehicle.set_input(0.0, 0.0, 0.0, false)
+		for frame in 120:
+			await get_tree().physics_frame
+		var dirt_contacts := 0
+		for wheel in _vehicle._wheels:
+			if wheel.grounded and wheel.surface == "dirt":
+				dirt_contacts += 1
+		var dirt_start := _vehicle.global_position
+		_vehicle.set_input(0.55, 0.0, 0.0, false)
+		for frame in 120:
+			await get_tree().physics_frame
+		var speed_before := _vehicle.linear_velocity.length()
+		_vehicle.set_input(0.25, 0.0, 0.25, false)
+		for frame in 60:
+			await get_tree().physics_frame
+		var speed_at_brake := _vehicle.linear_velocity.length()
+		_vehicle.set_input(0.0, 1.0, 0.0, false)
+		for frame in 60:
+			await get_tree().physics_frame
+		var speed_after := _vehicle.linear_velocity.length()
+		var dirt_travel := dirt_start.distance_to(_vehicle.global_position)
+		dirt_run = {"found": true, "start": str(dirt_sample), "dirt_contacts": dirt_contacts,
+			"travel_m": dirt_travel, "speed_before_turn_mps": speed_before,
+			"speed_at_brake_mps": speed_at_brake, "speed_after_brake_mps": speed_after}
+		if dirt_contacts < 3 or dirt_travel < 2.0 or speed_at_brake < 1.0:
+			failures.append("source dirt verge did not support a short drive")
+		if speed_after >= speed_at_brake:
+			failures.append("source dirt verge did not slow under braking")
 	var handling: Dictionary = await _handling_benchmark()
 	if not bool(handling["braking_stopped"]) or absf(float(handling["steer_heading_deg"])) < 5.0:
 		failures.append("handling benchmark failed to stop or turn")
@@ -276,7 +335,7 @@ func _smoke_test() -> void:
 		failures.append("asphalt 50 km/h test failed or had wrong surface")
 	var stats := {"handling": handling, "cities": _world.data["cities"].size(), "road_bins": _world._surface_bins.size(),
 		"spawn": str(spawn.origin), "travel_m": travel, "peak_speed_mps": peak_speed,
-		"grounded": _vehicle.get_grounded_wheel_count(), "tiles": _world._tiles.size(), "town_runs": town_runs, "road_runs": road_runs}
+		"grounded": _vehicle.get_grounded_wheel_count(), "tiles": _world._tiles.size(), "town_runs": town_runs, "road_runs": road_runs, "dirt_run": dirt_run}
 	if int(stats["cities"]) != 6 or int(stats["road_bins"]) < 20:
 		failures.append("imported map incomplete")
 	if failures.is_empty():

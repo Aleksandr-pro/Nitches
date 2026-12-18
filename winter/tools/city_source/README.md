@@ -6,6 +6,8 @@ nature; the archive's car, HUD, controls, flying, scoring and game modes are not
 used by the Godot game.
 
 Run `npm ci && npm run export` here to regenerate `winter/assets/city/`.
+Run `npx tsx export_road_mask.ts` after export to create `road_dirt.bin` without rewriting textures. It verifies the height grid matches before exporting the source road-weight threshold.
+
 `heights.bin` is a 1281×1281 little-endian float32 grid; `map.json` contains
 road geometry, city layouts and scenery transforms; the `.rgba` files contain
 procedurally generated source textures. Run `python3
