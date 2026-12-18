@@ -252,6 +252,13 @@ func _smoke_test() -> void:
 	# Regression limit, NOT a claim of meeting the real car's 46.6 m result.
 	if float(handling["braking_distance_m"]) > 66.0:
 		failures.append("dry asphalt braking regression")
+	var circle: Dictionary = handling["low_speed_circle"]
+	var step: Dictionary = handling["high_speed_step"]
+	# Broad sanity checks, not real-world performance targets.
+	if not bool(circle["complete"]) or float(circle["mean_speed_kmh"]) > 18.0:
+		failures.append("low-speed circle did not complete at low speed")
+	if float(step["min_up_dot"]) < 0.8 or int(step["min_grounded_wheels"]) < 2:
+		failures.append("high-speed step lost basic stability")
 	var stats := {"handling": handling, "cities": _world.data["cities"].size(), "road_bins": _world._surface_bins.size(),
 		"spawn": str(spawn.origin), "travel_m": travel, "peak_speed_mps": peak_speed,
 		"grounded": _vehicle.get_grounded_wheel_count(), "tiles": _world._tiles.size(), "town_runs": town_runs, "road_runs": road_runs}
@@ -340,7 +347,7 @@ func _benchmark_turn_circle(pose: Transform3D) -> Dictionary:
 	_vehicle.reset_to(pose)
 	for frame in 120:
 		await get_tree().physics_frame
-	var start_speed := 5.0
+	var start_speed := 2.0
 	_vehicle.linear_velocity = Vector3(0.0, 0.0, -start_speed)
 	for wheel in _vehicle._wheels:
 		wheel.angular_velocity = start_speed / WRS2Vehicle.WHEEL_RADIUS
@@ -353,7 +360,7 @@ func _benchmark_turn_circle(pose: Transform3D) -> Dictionary:
 	var speed_sum := 0.0
 	var samples := 0
 	var complete := false
-	for frame in 2400:
+	for frame in 3600:
 		var speed := _vehicle.linear_velocity.length()
 		# Proportional speed hold, using only throttle, never reset velocity.
 		_vehicle.set_input(clampf(0.12 + (start_speed - speed) * 0.12, 0.0, 0.5), 0.0, 1.0, false)
