@@ -725,25 +725,28 @@ func _apply_tyre_forces(delta: float, forward: Vector3, up: Vector3,
 		var brake_torque := (0.0 if _reverse_drive else _brake) * MAX_BRAKE_TORQUE
 		# ABS: a locked wheel produces almost no lateral grip, so the car goes
 		# straight on. Release some brake torque when the wheel stops turning.
-		if slip < -0.55:
-			var lockup := clampf((-slip - 0.55) / 1.2, 0.0, 1.0)
+		if absf(v_long) > 2.0 and slip * signf(v_long) < -0.55:
+			var lockup := clampf((-slip * signf(v_long) - 0.55) / 1.2, 0.0, 1.0)
 			brake_torque *= 1.0 - lockup * 0.85
 		if _handbrake and not wheel.front:
 			brake_torque += HANDBRAKE_TORQUE
 		# Tyre reaction: the force the tyre makes resists the wheel's rotation.
 		var tyre_reaction := fx * WHEEL_RADIUS
 		var net_torque := drive_torque - tyre_reaction
-		# Brakes oppose rotation and can only slow the wheel, never reverse it.
-		if absf(wheel.angular_velocity) > 0.5:
-			net_torque -= brake_torque * signf(wheel.angular_velocity)
-		else:
-			# Rolling slowly with the brakes on: hold the wheel still.
-			wheel.angular_velocity = move_toward(wheel.angular_velocity, 0.0, delta * 40.0)
-		wheel.angular_velocity += (net_torque / WHEEL_INERTIA) * delta
-		# A locked wheel stays locked: the brake torque above cannot spin it up.
-		if brake_torque > 200.0 and absf(wheel.angular_velocity) < 0.6:
-			wheel.angular_velocity = move_toward(wheel.angular_velocity, 0.0, delta * 30.0)
+		# Apply drive and road reaction first; the brake impulse must only remove
+		# angular momentum. A signed Euler torque can overshoot zero at 60 Hz and
+		# spin a braking wheel backwards on the next frame.
+		wheel.angular_velocity = integrate_braked_wheel(
+			wheel.angular_velocity, net_torque, brake_torque, delta)
 		wheel.spin_angle = wrapf(wheel.spin_angle - wheel.angular_velocity * delta, -TAU, TAU)
+
+
+## Semi-implicit wheel step: clamp the braking impulse at zero in either
+## direction. Other torque can still spin a locked wheel when brakes release.
+static func integrate_braked_wheel(omega: float, net_torque: float,
+		brake_torque: float, delta: float) -> float:
+	var next_omega := omega + net_torque / WHEEL_INERTIA * maxf(delta, 0.0)
+	return move_toward(next_omega, 0.0, maxf(brake_torque, 0.0) / WHEEL_INERTIA * maxf(delta, 0.0))
 
 
 ## Electronic stability assist: resist excessive yaw only, never pull towards
@@ -1069,6 +1072,7 @@ func get_grounded_wheel_count() -> int:
 
 func reset_to(transform_in: Transform3D) -> void:
 	global_transform = transform_in
+	reset_physics_interpolation()
 	linear_velocity = Vector3.ZERO
 	angular_velocity = Vector3.ZERO
 	_gear = 1

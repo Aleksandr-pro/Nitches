@@ -145,6 +145,14 @@ func _unhandled_input(event: InputEvent) -> void:
 ## Physics and packed-export smoke: real input, wheel rays and collision.
 func _smoke_test() -> void:
 	var failures: Array[String] = []
+	# A full braking step must not turn a slow wheel backwards (or forwards
+	# when reversing). Also confirm drive is not suppressed without brakes.
+	if WRS2Vehicle.integrate_braked_wheel(1.0, 0.0, 3100.0, 1.0 / 60.0) != 0.0:
+		failures.append("brake impulse reversed forward wheel")
+	if WRS2Vehicle.integrate_braked_wheel(-1.0, 0.0, 3100.0, 1.0 / 60.0) != 0.0:
+		failures.append("brake impulse reversed rearward wheel")
+	if WRS2Vehicle.integrate_braked_wheel(0.0, 145.0, 0.0, 0.01) <= 0.0:
+		failures.append("drive torque failed to spin free wheel")
 	var city: Dictionary = _world.data["cities"][0]
 	var spawn := _world.spawn_transform()
 	var space := get_world_3d().direct_space_state
