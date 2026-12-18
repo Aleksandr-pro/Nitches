@@ -910,7 +910,7 @@ func _build_environment() -> void:
 ## extra station here is paid for twice, and a tenth row that no groove, ridge or
 ## crown needs costs build time and buys nothing the eye can find.
 const LANE_STATIONS: Array[float] = [
-	-1.0, -1.0, -0.675, -0.5, 0.0, 0.5, 0.675, 1.0,
+	-1.0, -1.0, -0.675, -0.5, 0.0, 0.5, 0.675, 1.0, 1.0,
 ]
 
 
@@ -980,7 +980,7 @@ func _build_road(root: Node3D, index: int) -> void:
 				key = 4
 				# The shoulder is the ploughed bank: it has no ruts, and it
 				# stands 30 cm proud of the carriageway.
-				lift = -0.028 * absf(offset) + 0.30
+				lift = -0.028 * absf(offset) + 0.025
 			current[station_index] = centre + normal * offset + Vector3.UP * lift
 			surfaces[station_index] = key
 		for station_index in station_count:
@@ -1105,7 +1105,7 @@ func _build_road_collision(root: Node3D, index: int) -> void:
 				var lift := network.surface_offset_grooved(
 					biome, offset, half_width, grooves, float(point["rut_depth"]))
 				if station_index == 0 or station_index == station_count - 1:
-					lift = -0.028 * absf(offset) + 0.30
+					lift = -0.028 * absf(offset) + 0.025
 				current[station_index] = Vector3(
 					centre.x + normal.x * offset,
 					centre.y + lift,
@@ -1256,8 +1256,11 @@ func terrain_height_at(centre: Vector3, heading: float, half_width: float,
 	var bank_start := half_width + SHOULDER_WIDTH
 	var road_edge := centre.y - 0.028 * half_width
 	var under := centre.y - 0.65
-	var shoulder := lerpf(under, road_edge - 0.05,
-		smoothstep(half_width - 0.5, bank_start, distance))
+	# Raise the terrain to the road edge over the last 0.6 m underneath the
+	# road, then keep the shoulder level for two metres: the wheel can climb
+	# back without hitting the old buried 65 cm vertical face.
+	var shoulder := lerpf(under, road_edge - 0.02,
+		smoothstep(half_width - 0.6, half_width, distance))
 	if distance <= bank_start:
 		return shoulder
 	var bank := smoothstep(bank_start, bank_start + 55.0, distance) * 30.0
@@ -1265,7 +1268,7 @@ func terrain_height_at(centre: Vector3, heading: float, half_width: float,
 	var sample := centre + normal * offset
 	var detail := _rng_terrain.get_noise_2d(sample.x, sample.z) * 4.5
 	detail *= smoothstep(bank_start + 1.0, bank_start + 22.0, distance)
-	return road_edge - 0.05 + bank + wall + detail
+	return road_edge - 0.02 + bank + wall + detail
 
 
 ## One row of terrain vertices across the road, at one of the grid's station
@@ -1286,90 +1289,93 @@ func _terrain_row(centre: Vector3, heading: float, half_width: float,
 	return row
 
 
+## Explicit road-edge stations ensure visual and collision meshes actually
+## interpolate to the road edge, for every changing biome width.
+func _terrain_offsets(half_width: float) -> Array[float]:
+	return [-150.0, -115.0, -86.0, -62.0, -44.0, -31.0, -21.0, -14.0, -9.0,
+		-(half_width + 2.0), -half_width, -(half_width - 0.6), 0.0,
+		half_width - 0.6, half_width, half_width + 2.0,
+		9.0, 14.0, 21.0, 31.0, 44.0, 62.0, 86.0, 115.0, 150.0]
+
+
 func _build_terrain(root: Node3D, index: int) -> void:
 	var points := network.section_points(index)
 	if points.is_empty():
 		return
-	var stations := TERRAIN_STATIONS.size()
-	# Raw arrays, like the road: SurfaceTool was 5 ms of a 4 ms budget here, and
-	# the identical rewrite took the road from 50 ms to 1.
-	var verts := PackedVector3Array()
-	verts.resize((points.size() - 1) * (stations - 1) * 6)
-	var cursor := 0
-	var previous := PackedVector3Array()
-	# Collision uses every visible station, so hills cannot be seen without ground
-	# beneath them. The row itself is shared with the mesh rather than resampled.
-	#
-	# Built here, in the same row loop, not in a second pass: it used to be a
-	# separate loop that evaluated the terrain profile fifteen more times per row
-	# for numbers this loop had already computed. One row, one profile, one set of
-	# numbers - the collider cannot disagree with the mesh because it is the same
-	# arithmetic on the same line.
-	# Visible ground and collision use identical rows all the way to 150 m;
-	# the previous 60 m collision cutoff let cars fall through visible hills.
-	var near_stations: Array[float] = TERRAIN_STATIONS
-	var near_count := near_stations.size()
+	var station_count := _terrain_offsets(4.6).size()
+	var row_count := points.size()
+	var rows: Array[PackedVector3Array] = []
+	var vertices := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	vertices.resize(row_count * station_count)
+	normals.resize(row_count * station_count)
+	uvs.resize(row_count * station_count)
+	for row_index in row_count:
+		var point: Dictionary = points[row_index]
+		var width: float = point["half_width"]
+		var row := _terrain_row(point["pos"], float(point["heading"]), width, _terrain_offsets(width))
+		rows.append(row)
+		for column in station_count:
+			var cursor := row_index * station_count + column
+			var vertex: Vector3 = row[column]
+			vertices[cursor] = vertex
+			uvs[cursor] = Vector2(vertex.x, vertex.z)
+	# Shared indexed vertices: smooth normals and one UV per station rather than
+	# six copies per quad. Adjacent sections share endpoint positions; collision
+	# below is still built from exactly these same vertices.
+	for row_index in row_count:
+		var before: PackedVector3Array = rows[maxi(row_index - 1, 0)]
+		var after: PackedVector3Array = rows[mini(row_index + 1, row_count - 1)]
+		var row: PackedVector3Array = rows[row_index]
+		for column in station_count:
+			var along: Vector3 = after[column] - before[column]
+			var across: Vector3 = row[mini(column + 1, station_count - 1)] - row[maxi(column - 1, 0)]
+			var n := along.cross(across).normalized()
+			if n.y < 0.0:
+				n = -n
+			normals[row_index * station_count + column] = n
+	var face_count := (row_count - 1) * (station_count - 1) * 6
+	var indices := PackedInt32Array()
 	var faces := PackedVector3Array()
-	faces.resize((points.size() - 1) * (near_count - 1) * 6)
-	var face_cursor := 0
-	var previous_row := PackedVector3Array()
-	for point_index in points.size():
-		var point: Dictionary = points[point_index]
-		var centre: Vector3 = point["pos"]
-		var heading: float = point["heading"]
-		var half_width: float = point["half_width"]
-		var current := _terrain_row(centre, heading, half_width, TERRAIN_STATIONS)
-		var row := current
-		if previous_row.size() > 0:
-			for station_index in near_count - 1:
-				var a := previous_row[station_index]
-				var b := previous_row[station_index + 1]
-				var c := row[station_index]
-				var d := row[station_index + 1]
-				faces[face_cursor] = a
-				faces[face_cursor + 1] = c
-				faces[face_cursor + 2] = b
-				faces[face_cursor + 3] = b
-				faces[face_cursor + 4] = c
-				faces[face_cursor + 5] = d
-				face_cursor += 6
-		previous_row = row
-		if previous.size() > 0:
-			for station_index in stations - 1:
-				var a := previous[station_index]
-				var b := previous[station_index + 1]
-				var c := current[station_index]
-				var d := current[station_index + 1]
-				verts[cursor] = a
-				verts[cursor + 1] = c
-				verts[cursor + 2] = b
-				verts[cursor + 3] = b
-				verts[cursor + 4] = c
-				verts[cursor + 5] = d
-				cursor += 6
-		previous = current
-	if cursor == 0:
-		return
-	if cursor < verts.size():
-		verts.resize(cursor)
-	# Normals are computed by the mesh importer from the one array; the terrain is
-	# snow, and its shape reads through shading far more than through texture.
+	indices.resize(face_count)
+	faces.resize(face_count)
+	var cursor := 0
+	for row_index in range(row_count - 1):
+		for column in range(station_count - 1):
+			var a := row_index * station_count + column
+			var b := a + 1
+			var c := a + station_count
+			var d := c + 1
+			indices[cursor] = a
+			indices[cursor + 1] = c
+			indices[cursor + 2] = b
+			indices[cursor + 3] = b
+			indices[cursor + 4] = c
+			indices[cursor + 5] = d
+			faces[cursor] = vertices[a]
+			faces[cursor + 1] = vertices[c]
+			faces[cursor + 2] = vertices[b]
+			faces[cursor + 3] = vertices[b]
+			faces[cursor + 4] = vertices[c]
+			faces[cursor + 5] = vertices[d]
+			cursor += 6
 	var arrays: Array = []
 	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_VERTEX] = vertices
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_INDEX] = indices
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	mesh.surface_set_material(0, _pbr("snow_albedo.png", "snow_normal.png",
-		"snow_rough.png", 0.035))
+	var snow_material := _pbr("snow_albedo.png", "snow_normal.png", "snow_rough.png", 0.035)
+	# A folded hillside should not become transparent when viewed from behind.
+	snow_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mesh.surface_set_material(0, snow_material)
 	var instance := MeshInstance3D.new()
 	instance.name = "Terrain"
 	instance.mesh = mesh
 	root.add_child(instance)
-
-	if face_cursor == 0:
-		return
-	if face_cursor < faces.size():
-		faces.resize(face_cursor)
 	var shape := ConcavePolygonShape3D.new()
 	shape.set_faces(faces)
 	shape.backface_collision = true

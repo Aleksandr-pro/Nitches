@@ -10,6 +10,7 @@ extends Node3D
 const UPDATER_SCRIPT := preload("res://scripts/content_updater.gd")
 const WORLD_SCRIPT := preload("res://scripts/world.gd")
 const VEHICLE_SCRIPT := preload("res://scripts/vehicle.gd")
+const TRACKS_SCRIPT := preload("res://scripts/snow_tracks.gd")
 const TOUCH_SCRIPT := preload("res://scripts/touch_controls.gd")
 const CAR_MODEL_SCRIPT := preload("res://scripts/car_model.gd")
 const ENGINE_LOOP := preload("res://assets/audio/engine_loop.wav")
@@ -20,6 +21,7 @@ const CAMERA_SCRIPT := preload("res://scripts/wrs2_camera.gd")
 
 var _world: WRS2World
 var _vehicle: WRS2Vehicle
+var _tracks
 var _touch: WRS2Touch
 var _camera: WRS2Camera
 
@@ -70,6 +72,10 @@ func _ready() -> void:
 		_vehicle.enable_ray_diagnostics(_smoke_mode)
 	_build_vehicle_body()
 	add_child(_vehicle)
+	_tracks = TRACKS_SCRIPT.new()
+	_tracks.name = "SnowTracks"
+	_tracks.vehicle = _vehicle
+	add_child(_tracks)
 	# The road is endless from section 0 in both directions; spawn on it.
 	_vehicle.global_transform = _world.spawn_transform(0, 0)
 	if _smoke_mode:
@@ -977,6 +983,271 @@ func _smoke_offroad_car() -> Dictionary:
 	return {"placements": results}
 
 
+## Exercise re-entry using engine force, not a teleport through the shoulder.
+func _smoke_reentry() -> Dictionary:
+	var section := 1
+	_world.ensure_section_loaded(section)
+	await get_tree().physics_frame
+	var point: Dictionary = _world.network.section_points(section)[30]
+	var centre: Vector3 = point["pos"]
+	var heading: float = point["heading"]
+	var normal := Vector3(cos(heading), 0.0, -sin(heading))
+	var space := get_world_3d().direct_space_state
+	var outcomes: Array = []
+	for side: float in [-1.0, 1.0]:
+		var spot := centre + normal * side * 10.0
+		var ray := PhysicsRayQueryParameters3D.create(spot + Vector3.UP * 15.0, spot - Vector3.UP * 15.0, 1, [_vehicle.get_rid()])
+		var hit := space.intersect_ray(ray)
+		if hit.is_empty():
+			_smoke_failures.append("re-entry: no snow on side %.0f" % side)
+			continue
+		var direction := -normal * side
+		var pose := Transform3D(Basis.looking_at(direction, Vector3.UP), hit["position"] + Vector3.UP * 0.8)
+		_vehicle.reset_to(pose)
+		_vehicle.set_input(0.0, 0.0, 0.0, false)
+		for i in 100:
+			await get_tree().physics_frame
+		var best := 1000.0
+		var forward_speed := 0.0
+		for i in 240:
+			_vehicle.set_input(0.8, 0.0, 0.0, false)
+			await get_tree().physics_frame
+			var info := _world.network.nearest(_vehicle.global_position, section)
+			if not info.is_empty():
+				best = minf(best, _road_lateral_distance(_vehicle.global_position, info))
+			forward_speed = maxf(forward_speed, float(_vehicle.get_drive_state()["speed_mps"]))
+		_vehicle.set_input(0.0, 0.0, 0.0, false)
+		outcomes.append({"side": side, "closest_m": best, "max_speed_mps": forward_speed})
+		if best > 3.5:
+			_smoke_failures.append("re-entry blocked on side %.0f, closest %.2f m" % [side, best])
+	_vehicle.reset_to(_world.spawn_transform(0, 5))
+	return {"sides": outcomes}
+
+
+## Verify real Camera3D view vectors for forward, reverse and sideways travel.
+func _smoke_camera_direction() -> Dictionary:
+	var car := RigidBody3D.new()
+	car.freeze = true
+	add_child(car)
+	var camera := WRS2Camera.new()
+	add_child(camera)
+	camera.set_target(car)
+	var dots: Array = []
+	for velocity: Vector3 in [Vector3(0, 0, -8), Vector3(0, 0, 8), Vector3(8, 0, 0)]:
+		car.linear_velocity = velocity
+		camera.set_mode(WRS2Camera.MODE_CHASE)
+		camera._update_view(0.016)
+		var look := -camera.global_transform.basis.z
+		var dot := Vector3(look.x, 0.0, look.z).normalized().dot(velocity.normalized())
+		dots.append(dot)
+		if dot < 0.9:
+			_smoke_failures.append("chase camera faces away from travel: dot %.2f" % dot)
+	camera.queue_free()
+	car.queue_free()
+	_camera.make_current()
+	return {"forward_reverse_sideways_dot": dots}
+
+
+## Identical flat test pad and start state isolate actual tyre response from
+## terrain, slope, ruts and biome noise. Uses the real car and physics loop.
+func _smoke_surface_handling() -> Dictionary:
+	var pad := StaticBody3D.new()
+	pad.collision_layer = 1
+	pad.collision_mask = 0
+	var shape := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(400.0, 1.0, 400.0)
+	shape.shape = box
+	pad.position = Vector3(0.0, 499.5, 0.0)
+	pad.add_child(shape)
+	add_child(pad)
+	_vehicle.set_rut_probe(Callable())
+	_vehicle.set_drift_mode(false)
+	var speeds := {}
+	var marks := {}
+	var idle_jitter := 0.0
+	var idle_wheel_omega := 0.0
+	for surface: String in ["asphalt", "snow", "slush", "ice", "shoulder"]:
+		_vehicle.set_surface_probe(func(_position: Vector3) -> String: return surface)
+		_vehicle.reset_to(Transform3D(Basis.IDENTITY, Vector3(0.0, 500.8, 0.0)))
+		_vehicle.set_input(0.0, 0.0, 0.0, false)
+		for frame in 90:
+			await get_tree().physics_frame
+		if surface == "snow":
+			for frame in 60:
+				await get_tree().physics_frame
+				idle_jitter = maxf(idle_jitter, _vehicle.linear_velocity.length())
+				for wheel in _vehicle._wheels:
+					idle_wheel_omega = maxf(idle_wheel_omega, absf(wheel.angular_velocity))
+		_tracks.clear()
+		_vehicle.set_input(0.8, 0.0, 0.0, false)
+		for frame in 150:
+			await get_tree().physics_frame
+		var state := _vehicle.get_drive_state()
+		speeds[surface] = float(state["speed_mps"])
+		marks[surface] = _tracks.segment_count()
+		if surface in ["snow", "slush", "shoulder"] and int(marks[surface]) < 2:
+			_smoke_failures.append("no tyre marks while driving on %s" % surface)
+		if surface in ["ice", "asphalt"] and int(marks[surface]) != 0:
+			_smoke_failures.append("snow tracks emitted on %s" % surface)
+		if String(state["surface"]) != surface or float(state["speed_mps"]) < 1.0:
+			_smoke_failures.append("surface %s did not drive correctly: %s" % [surface, str(state["speed_mps"])])
+		if WRS2Vehicle.traction_slip_limit(WRS2Vehicle.friction_for_surface(surface), true) <= WRS2Vehicle.traction_slip_limit(WRS2Vehicle.friction_for_surface(surface), false):
+			_smoke_failures.append("drift traction control not looser on %s" % surface)
+	if idle_jitter > 0.35 or idle_wheel_omega > 2.0:
+		_smoke_failures.append("excessive idle jitter: speed %.2f wheel %.2f" % [idle_jitter, idle_wheel_omega])
+	if float(speeds["asphalt"]) <= float(speeds["ice"]):
+		_smoke_failures.append("surface grip: asphalt acceleration did not exceed ice")
+
+	# No steering or lane-following controller: asymmetric tyre forces must not
+	# make the car wander across a flat snowfield when the player goes straight.
+	_vehicle.set_surface_probe(func(_position: Vector3) -> String: return "snow")
+	_vehicle.reset_to(Transform3D(Basis.IDENTITY, Vector3(0.0, 500.8, 0.0)))
+	_vehicle.set_input(0.0, 0.0, 0.0, false)
+	for frame in 90:
+		await get_tree().physics_frame
+	var straight_start := _vehicle.global_position
+	var straight_wander := 0.0
+	var straight_yaw := 0.0
+	_vehicle.set_input(0.5, 0.0, 0.0, false)
+	for frame in 300:
+		await get_tree().physics_frame
+		straight_wander = maxf(straight_wander, absf(_vehicle.global_position.x - straight_start.x))
+		straight_yaw = maxf(straight_yaw, absf(_vehicle.rotation.y))
+	var straight_distance := absf(_vehicle.global_position.z - straight_start.z)
+	if straight_distance < 10.0 or straight_wander > 1.5 or straight_yaw > deg_to_rad(15.0):
+		_smoke_failures.append("straight snow run: distance %.1f wander %.1f yaw %.1f" % [straight_distance, straight_wander, rad_to_deg(straight_yaw)])
+
+	# Rolling start on the same pad, so braking does not include acceleration
+	# differences. Stop at 1 m/s before down input becomes reverse throttle.
+	var braking := {}
+	for surface: String in ["asphalt", "snow", "ice"]:
+		_vehicle.set_surface_probe(func(_position: Vector3) -> String: return surface)
+		_vehicle.reset_to(Transform3D(Basis.IDENTITY, Vector3(0.0, 500.8, 0.0)))
+		_vehicle.set_input(0.0, 0.0, 0.0, false)
+		for frame in 90:
+			await get_tree().physics_frame
+		_vehicle.linear_velocity = Vector3(0.0, 0.0, -14.0)
+		for wheel in _vehicle._wheels:
+			wheel.angular_velocity = 14.0 / WRS2Vehicle.WHEEL_RADIUS
+		var start := _vehicle.global_position
+		_vehicle.set_input(0.0, 1.0, 0.0, false)
+		var stopped := false
+		for frame in 480:
+			await get_tree().physics_frame
+			if _vehicle.linear_velocity.length() < 1.0:
+				stopped = true
+				break
+		braking[surface] = start.distance_to(_vehicle.global_position)
+		if not stopped:
+			_smoke_failures.append("%s failed to stop during braking test" % surface)
+	if float(braking["ice"]) <= float(braking["asphalt"]):
+		_smoke_failures.append("ice braking distance did not exceed asphalt")
+
+	# The same steering manoeuvre in road and drift modes measures actual yaw,
+	# sideslip and recovery; toggling a HUD flag alone is not a drift test.
+	_vehicle.set_surface_probe(func(_position: Vector3) -> String: return "snow")
+	var turns := {}
+	for drift: bool in [false, true]:
+		_vehicle.set_drift_mode(drift)
+		_vehicle.reset_to(Transform3D(Basis.IDENTITY, Vector3(0.0, 500.8, 0.0)))
+		_vehicle.set_input(0.0, 0.0, 0.0, false)
+		for frame in 90:
+			await get_tree().physics_frame
+		_vehicle.linear_velocity = Vector3(0.0, 0.0, -12.0)
+		for wheel in _vehicle._wheels:
+			wheel.angular_velocity = 12.0 / WRS2Vehicle.WHEEL_RADIUS
+		var max_slide := 0.0
+		var max_yaw_rate := 0.0
+		_vehicle.set_input(0.5, 0.0, 0.65, false)
+		for frame in 120:
+			await get_tree().physics_frame
+			var forward_speed := absf(_vehicle.linear_velocity.dot(-_vehicle.global_basis.z))
+			var side_speed := absf(_vehicle.linear_velocity.dot(_vehicle.global_basis.x))
+			max_slide = maxf(max_slide, atan2(side_speed, maxf(forward_speed, 1.0)))
+			max_yaw_rate = maxf(max_yaw_rate, absf(_vehicle.angular_velocity.y))
+		var mode := "drift" if drift else "road"
+		turns[mode] = {"max_slide_deg": rad_to_deg(max_slide), "max_yaw_rad_s": max_yaw_rate,
+			"upright": _vehicle.global_basis.y.y}
+		if max_yaw_rate < 0.05 or _vehicle.global_basis.y.y < 0.5:
+			_smoke_failures.append("%s turn did not respond or car overturned" % mode)
+		if max_slide > deg_to_rad(48.0):
+			_smoke_failures.append("%s turn became uncontrollable: %.1f degrees" % [mode, rad_to_deg(max_slide)])
+	_vehicle.set_drift_mode(false)
+	_vehicle.set_input(0.0, 0.0, 0.0, false)
+	_vehicle.set_surface_probe(Callable(_world, "surface_at"))
+	_vehicle.set_rut_probe(Callable(_world, "rut_at"))
+	_vehicle.reset_to(_world.spawn_transform(0, 5))
+	pad.queue_free()
+	return {"launch_speed_mps": speeds, "braking_distance_m": braking, "turns": turns,
+		"track_segments": marks, "idle_max_mps": idle_jitter, "idle_max_wheel_rad_s": idle_wheel_omega,
+		"straight_snow": {"distance_m": straight_distance, "wander_m": straight_wander, "yaw_deg": rad_to_deg(straight_yaw)}}
+
+
+## Lateral distance, not the distance to a 10 m-spaced centreline sample.
+func _road_lateral_distance(position: Vector3, info: Dictionary) -> float:
+	var centre: Vector3 = info["pos"]
+	var heading: float = info["heading"]
+	var normal := Vector3(cos(heading), 0.0, -sin(heading))
+	return absf((position - centre).dot(normal))
+
+
+## A real road, with the game's surface, ruts, slopes and collision. An
+## autopilot steers around bends (it is never active in the playable game).
+func _smoke_road_control() -> Dictionary:
+	# Midpoints are exactly where radial distance gave an incorrect shoulder.
+	var checked_midpoints := 0
+	for step in range(1, 50, 4):
+		var points := _world.network.section_points(4)
+		var a: Vector3 = points[step]["pos"]
+		var b: Vector3 = points[step + 1]["pos"]
+		var midpoint := a.lerp(b, 0.5)
+		var surface := _world.network.surface_at(midpoint, 4)
+		checked_midpoints += 1
+		if surface != "snow":
+			_smoke_failures.append("road midpoint falsely classified as %s at step %d" % [surface, step])
+	var results: Array = []
+	_vehicle.set_drift_mode(false)
+	for section: int in [0, 4, 7]:
+		_world.ensure_section_loaded(section)
+		_world.ensure_section_loaded(section + 1)
+		var spawn := _world.spawn_transform(section, 20)
+		_world.update_streaming(spawn.origin)
+		_vehicle.reset_to(spawn)
+		_vehicle.set_input(0.0, 0.0, 0.0, false)
+		for frame in 90:
+			await get_tree().physics_frame
+		var start := _vehicle.global_position
+		var max_edge_ratio := 0.0
+		var max_slide := 0.0
+		var max_speed := 0.0
+		for frame in 360:
+			var speed := absf(float(_vehicle.get_drive_state()["speed_mps"]))
+			# 29-43 km/h on winter roads, not unlimited throttle into bends.
+			var limit := 8.0 if section == 7 else 12.0
+			_vehicle.set_input(0.48 if speed < limit else 0.0, 0.0, _autopilot_steer(), false)
+			await get_tree().physics_frame
+			var info := _world.network.nearest(_vehicle.global_position, section)
+			if not info.is_empty():
+				max_edge_ratio = maxf(max_edge_ratio, _road_lateral_distance(_vehicle.global_position, info) / float(info["half_width"]))
+			var forward := absf(_vehicle.linear_velocity.dot(-_vehicle.global_basis.z))
+			var lateral := absf(_vehicle.linear_velocity.dot(_vehicle.global_basis.x))
+			if forward > 3.0:
+				max_slide = maxf(max_slide, atan2(lateral, forward))
+			max_speed = maxf(max_speed, speed)
+		var distance := start.distance_to(_vehicle.global_position)
+		results.append({"section": section, "distance_m": distance, "max_edge_ratio": max_edge_ratio,
+			"max_slide_deg": rad_to_deg(max_slide), "max_speed_mps": max_speed})
+		if distance < 10.0 or max_edge_ratio > 0.95 or max_slide > deg_to_rad(35.0):
+			_smoke_failures.append("road control section %d: dist %.1f edge %.2f slide %.1f" % [section, distance, max_edge_ratio, rad_to_deg(max_slide)])
+	_vehicle.set_input(0.0, 0.0, 0.0, false)
+	_vehicle.reset_to(_world.spawn_transform(0, 5))
+	_world.update_streaming(_vehicle.global_position)
+	for frame in 90:
+		await get_tree().physics_frame
+	return {"runs": results, "surface_midpoints_checked": checked_midpoints}
+
+
 ## Use real screen-touch events to hold down/brake, then let physics move the car.
 func _smoke_reverse() -> Dictionary:
 	_touch.force_release_all()
@@ -1247,7 +1518,7 @@ func _run_smoke() -> void:
 		var info := _world.network.nearest(_vehicle.global_position,
 			_world.get_hint_section())
 		if not info.is_empty():
-			worst_offset = maxf(worst_offset, float(info["distance"]))
+			worst_offset = maxf(worst_offset, _road_lateral_distance(_vehicle.global_position, info))
 			if i % 30 == 0:
 				print("[wrs2-smoke] drive %3d: speed=%.1f km/h offset=%.1f m y=%.2f grounded=%d"
 					% [i, absf(float(step_state.get("speed_kmh", 0.0))),
@@ -1290,8 +1561,18 @@ func _run_smoke() -> void:
 	# Check actual imported wheel hubs after driving, against their own contact
 	# points. This catches a model origin offset or wheels not following travel.
 	var visual_errors := _vehicle.visual_wheel_contact_errors()
+	# A moving car can briefly unload a wheel over a rut. Require all four to
+	# be checked in one real frame, but don't assume the exact last acceleration
+	# tick has four loaded wheels; continue steering on the road while sampling.
+	for frame in 45:
+		if visual_errors.size() >= 4:
+			break
+		_vehicle.set_input(0.0, 0.0, _autopilot_steer(), false)
+		await get_tree().physics_frame
+		visual_errors = _vehicle.visual_wheel_contact_errors()
+	_vehicle.set_input(0.0, 0.0, 0.0, false)
 	if visual_errors.size() < 4:
-		_smoke_failures.append("visual wheel contact: expected four grounded wheels, got %d" % visual_errors.size())
+		_smoke_failures.append("visual wheel contact: expected four grounded wheels within 45 frames, got %d" % visual_errors.size())
 	var visual_worst := 0.0
 	for error: float in visual_errors:
 		visual_worst = maxf(visual_worst, absf(error))
@@ -1477,6 +1758,14 @@ func _run_smoke() -> void:
 
 	_enter_stage("check-offroad-car")
 	var offroad_car_report := await _smoke_offroad_car()
+	_enter_stage("check-reentry")
+	var reentry_report := await _smoke_reentry()
+
+	_enter_stage("check-surface-handling")
+	var handling_report := await _smoke_surface_handling()
+
+	_enter_stage("check-road-control")
+	var road_control_report := await _smoke_road_control()
 
 	_enter_stage("check-drift")
 	# 6. Drift mode must be reachable from the HUD and reach the car.
@@ -1486,6 +1775,7 @@ func _run_smoke() -> void:
 		_smoke_failures.append("drift mode did not reach the vehicle")
 
 	_enter_stage("check-camera-audio")
+	var camera_direction_report := _smoke_camera_direction()
 	# 7. Every camera mode must exist and the cockpit must use a close near
 	#    plane, or the dashboard and mirrors are clipped away at 12 cm.
 	if _camera == null or not _camera.is_inside_tree():
@@ -1546,6 +1836,10 @@ func _run_smoke() -> void:
 		"content_update": content_update_report,
 		"terrain": terrain_report,
 		"offroad_car": offroad_car_report,
+		"reentry": reentry_report,
+		"handling": handling_report,
+		"road_control": road_control_report,
+		"camera_direction": camera_direction_report,
 		"reverse": reverse_report,
 		"visual_wheel_contact": {"grounded": visual_errors.size(), "worst_error_m": visual_worst},
 		"memory": _memory_report,
@@ -1572,7 +1866,7 @@ func _run_smoke() -> void:
 	const REQUIRED_STAGES: Array[String] = [
 		"check-content-update", "check-world", "check-car", "check-surfaces", "check-physics",
 		"check-ground", "check-suspension", "check-route", "check-terrain", "check-steering",
-		"check-ruts", "check-memory", "check-reverse", "check-offroad-car", "check-drift", "check-camera-audio",
+		"check-ruts", "check-memory", "check-reverse", "check-offroad-car", "check-reentry", "check-surface-handling", "check-road-control", "check-drift", "check-camera-audio",
 	]
 	for stage in REQUIRED_STAGES:
 		if not _smoke_stages.has(stage):

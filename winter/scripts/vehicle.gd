@@ -92,27 +92,28 @@ const SHIFT_UP_RPM := 8100.0
 const SHIFT_DOWN_RPM := 2600.0
 const DRIVETRAIN_EFFICIENCY := 0.88
 ## Torque split when all four wheels are driven (rear biased, like the real
-## quattro).  Drift mode sends everything to the rear.
-const AWD_FRONT_SHARE := 0.30
+## quattro). Drift mode is rear biased but keeps the front axle driven.
+const AWD_FRONT_SHARE := 0.45
 
 # ------------------------------------------------------------------- brakes
 const MAX_BRAKE_TORQUE := 3100.0        # per wheel, Nm
 const HANDBRAKE_TORQUE := 4200.0
 
 # --------------------------------------------------------------------- tyres
-## Peak friction per surface.  Winter tyres on packed snow are genuinely about
-## half of tarmac; that number is the reason the game has any slide at all.
+## Tuned game grip: distinct surfaces, with extra forgiveness for touch input.
+## These are handling parameters, not measured tyre coefficients.
 const MU_ASPHALT := 1.12
-const MU_SNOW := 0.58
-const MU_SLUSH := 0.46
-const MU_ICE := 0.24
-const MU_SHOULDER := 0.52
+const MU_SNOW := 0.80
+const MU_SLUSH := 0.60
+const MU_ICE := 0.32
+const MU_SHOULDER := 0.65
+const MU_GRASS := 0.70
 ## Lateral grip as a fraction of longitudinal: tyres always corner a little
 ## worse than they brake.
-const LATERAL_MU_SCALE := 0.93
+const LATERAL_MU_SCALE := 0.98
 ## Drift mode: the rear axle is deliberately given less lateral grip so the
 ## throttle can rotate the car, and more longitudinal grip so it still drives.
-const DRIFT_REAR_LATERAL := 0.66
+const DRIFT_REAR_LATERAL := 0.94
 
 # --------------------------------------------------------------- aerodynamics
 ## Cd * A for an R8: 0.34 * 2.1 m^2.
@@ -159,6 +160,7 @@ class Wheel:
 	var left := false
 	var grounded := false
 	var contact_point := Vector3.ZERO
+	var contact_normal := Vector3.UP
 	var suspension_length := 0.0
 	var compression := 0.0
 	var angular_velocity := 0.0
@@ -408,8 +410,17 @@ static func friction_for_surface(surface: String) -> float:
 			return MU_SLUSH
 		"shoulder":
 			return MU_SHOULDER
+		"grass":
+			return MU_GRASS
 		_:
 			return MU_SNOW
+
+
+## Drift must loosen traction control on *all* surfaces; the old surface
+## branches silently overwrote the drift setting on ice and slush.
+static func traction_slip_limit(mu: float, drift: bool) -> float:
+	var normal_limit := 0.42 if mu < 0.35 else (0.30 if mu < 0.60 else 0.22)
+	return maxf(normal_limit, 0.55) if drift else normal_limit
 
 
 ## Kept for callers that still want the old vector form.
@@ -443,8 +454,18 @@ func _physics_process(delta: float) -> void:
 	# degrees at 150 km/h.  This alone is most of what separates a car from an
 	# arcade sprite.
 	var speed_kmh := absf(_speed_mps) * 3.6
-	var lock := lerpf(0.58, 0.085, clampf(speed_kmh / 155.0, 0.0, 1.0))
+	# Touch arrows are digital: old lock was still 24 degrees at 50 km/h,
+	# demanding more grip than snow tyres can give from a single button press.
+	var lock := maxf(0.075, 0.58 / (1.0 + speed_kmh / 22.0))
 	var target_angle := _steer * lock
+	# Drift assist steers gently into the actual lateral slide. It only works
+	# while travelling forwards and on the ground, and never applies yaw torque:
+	# the player's steering and individual tyre forces remain in control.
+	if not _handbrake and _count_grounded() >= 2 and _speed_mps > 4.0:
+		var sideways := velocity.dot(basis.x)
+		var slide := atan2(sideways, maxf(_speed_mps, 1.0))
+		var assist := clampf(slide * (0.35 if _drift_mode else 0.28), -0.12, 0.12)
+		target_angle = clampf(target_angle + assist, -lock, lock)
 	# Rate limit: a road car cannot move the rack infinitely fast.
 	_steer_angle = move_toward(_steer_angle, target_angle, delta * 3.4)
 	for wheel in _wheels:
@@ -453,6 +474,7 @@ func _physics_process(delta: float) -> void:
 	_step_suspension(up)
 	_note_rut_contact()
 	_apply_tyre_forces(delta, forward, up, velocity)
+	_apply_stability_control(up)
 	_apply_aero(forward, up, velocity.length())
 	_update_airborne(up)
 	_update_telemetry(delta)
@@ -536,6 +558,7 @@ func _step_suspension(up: Vector3) -> void:
 
 		var hit_point: Vector3 = hit["position"]
 		wheel.contact_point = hit_point
+		wheel.contact_normal = hit.get("normal", Vector3.UP)
 		var distance := origin.distance_to(hit_point)
 		# Distance along the strut, so a wheel on a slope still measures travel.
 		var along := (origin - hit_point).dot(up)
@@ -636,6 +659,12 @@ func _apply_tyre_forces(delta: float, forward: Vector3, up: Vector3,
 		# what lets a wheelspin still push the car.
 		var long_curve := sin(1.65 * atan(10.0 * slip))
 		var fx := long_curve * max_force
+		# Explicit wheel integration at 60 Hz can reverse the slip in one
+		# reaction impulse, causing tyre force to alternate violently even on a
+		# flat road. Bound reaction to the angular momentum needed to reach
+		# rolling speed during this step; engine/brake torque still acts below.
+		var stable_force := absf(surface_speed - v_long) * WHEEL_INERTIA / (WHEEL_RADIUS * WHEEL_RADIUS * maxf(delta, 0.001))
+		fx = clampf(fx, -stable_force, stable_force)
 
 		# --- lateral force ---------------------------------------------------
 		var lat_curve := -sin(1.50 * atan(9.0 * slip_angle))
@@ -688,11 +717,7 @@ func _apply_tyre_forces(delta: float, forward: Vector3, up: Vector3,
 			# Ice and snow need a looser target: a wheel that is perfectly still
 			# on ice transmits nothing, and cutting torque to zero the instant it
 			# spins leaves the car unable to move at all.
-			var tc_limit := 0.55 if _drift_mode else 0.22
-			if mu < 0.35:
-				tc_limit = 0.42
-			elif mu < 0.60:
-				tc_limit = 0.30
+			var tc_limit := traction_slip_limit(mu, _drift_mode)
 			var driven_slip := -slip if _reverse_drive else slip
 			if driven_slip > tc_limit:
 				var over := clampf((driven_slip - tc_limit) / 0.85, 0.0, 1.0)
@@ -700,25 +725,53 @@ func _apply_tyre_forces(delta: float, forward: Vector3, up: Vector3,
 		var brake_torque := (0.0 if _reverse_drive else _brake) * MAX_BRAKE_TORQUE
 		# ABS: a locked wheel produces almost no lateral grip, so the car goes
 		# straight on. Release some brake torque when the wheel stops turning.
-		if slip < -0.55:
-			var lockup := clampf((-slip - 0.55) / 1.2, 0.0, 1.0)
+		if absf(v_long) > 2.0 and slip * signf(v_long) < -0.55:
+			var lockup := clampf((-slip * signf(v_long) - 0.55) / 1.2, 0.0, 1.0)
 			brake_torque *= 1.0 - lockup * 0.85
 		if _handbrake and not wheel.front:
 			brake_torque += HANDBRAKE_TORQUE
 		# Tyre reaction: the force the tyre makes resists the wheel's rotation.
 		var tyre_reaction := fx * WHEEL_RADIUS
 		var net_torque := drive_torque - tyre_reaction
-		# Brakes oppose rotation and can only slow the wheel, never reverse it.
-		if absf(wheel.angular_velocity) > 0.5:
-			net_torque -= brake_torque * signf(wheel.angular_velocity)
-		else:
-			# Rolling slowly with the brakes on: hold the wheel still.
-			wheel.angular_velocity = move_toward(wheel.angular_velocity, 0.0, delta * 40.0)
-		wheel.angular_velocity += (net_torque / WHEEL_INERTIA) * delta
-		# A locked wheel stays locked: the brake torque above cannot spin it up.
-		if brake_torque > 200.0 and absf(wheel.angular_velocity) < 0.6:
-			wheel.angular_velocity = move_toward(wheel.angular_velocity, 0.0, delta * 30.0)
+		# Apply drive and road reaction first; the brake impulse must only remove
+		# angular momentum. A signed Euler torque can overshoot zero at 60 Hz and
+		# spin a braking wheel backwards on the next frame.
+		wheel.angular_velocity = integrate_braked_wheel(
+			wheel.angular_velocity, net_torque, brake_torque, delta)
 		wheel.spin_angle = wrapf(wheel.spin_angle - wheel.angular_velocity * delta, -TAU, TAU)
+
+
+## Semi-implicit wheel step: clamp the braking impulse at zero in either
+## direction. Other torque can still spin a locked wheel when brakes release.
+static func integrate_braked_wheel(omega: float, net_torque: float,
+		brake_torque: float, delta: float) -> float:
+	var next_omega := omega + net_torque / WHEEL_INERTIA * maxf(delta, 0.0)
+	return move_toward(next_omega, 0.0, maxf(brake_torque, 0.0) / WHEEL_INERTIA * maxf(delta, 0.0))
+
+
+## Electronic stability assist: resist excessive yaw only, never pull towards
+## a road or supply extra cornering when the player asks for a turn. Its torque
+## is capped by grounded wheel load and surface friction and disabled in drift,
+## on the handbrake, in reverse and in the air.
+func _apply_stability_control(up: Vector3) -> void:
+	if _drift_mode or _handbrake or _speed_mps < 3.0 or _count_grounded() < 2:
+		return
+	var grip_load := 0.0
+	for wheel in _wheels:
+		if wheel.grounded:
+			grip_load += wheel.normal_force * friction_for_surface(wheel.surface)
+	var yaw := angular_velocity.dot(up)
+	var requested := -tan(_steer_angle) * _speed_mps / WHEELBASE
+	var grip_yaw := grip_load / MASS_KG / maxf(_speed_mps, 3.0)
+	requested = clampf(requested, -grip_yaw, grip_yaw)
+	var excess := yaw - requested
+	if yaw * requested > 0.0 and absf(yaw) <= absf(requested):
+		return
+	# Never accelerate rotation or reverse its sign in one physics tick.
+	if excess * yaw <= 0.0:
+		return
+	var torque := clampf(-excess * 5200.0, -grip_load * 0.14, grip_load * 0.14)
+	apply_torque(up * torque)
 
 
 ## How the engine torque is divided between the wheels this frame.
@@ -732,17 +785,9 @@ func _drive_split() -> PackedFloat32Array:
 	var split := PackedFloat32Array()
 	split.resize(_wheels.size())
 	split.fill(0.0)
-	if _drift_mode:
-		var rear := 0
-		for wheel in _wheels:
-			if not wheel.front:
-				rear += 1
-		for i in _wheels.size():
-			if not _wheels[i].front and rear > 0:
-				split[i] = 1.0 / float(rear)
-		return split
-
-	var front_share := AWD_FRONT_SHARE
+	# Even in drift, keep some torque at the front axle. Full rear-wheel
+	# drive on snow made a small steering input spin the car around.
+	var front_share := 0.25 if _drift_mode else AWD_FRONT_SHARE
 	var front_load := 0.0
 	var rear_load := 0.0
 	var front_mu := 0.0
@@ -898,7 +943,8 @@ func _apply_aero(forward: Vector3, up: Vector3, speed: float) -> void:
 				_count_grounded(), int(mass)])
 	if speed > 0.1:
 		var drag := 0.5 * AIR_DENSITY * DRAG_AREA * speed * speed
-		apply_central_force(-forward * drag)
+		# Drag opposes travel, including reverse and sideways slides.
+		apply_central_force(-linear_velocity.normalized() * drag)
 	# Downforce is what keeps a fast car planted instead of skating.
 	apply_central_force(-up * DOWNFORCE_AREA * 0.5 * AIR_DENSITY * speed * speed)
 
@@ -1005,6 +1051,17 @@ func get_wheel_telemetry() -> Array[Dictionary]:
 	return result
 
 
+## Read-only contact data for visual tyre marks. A mark is never emitted when
+## the rear wheel is airborne; physics remains entirely independent of marks.
+func get_track_contacts() -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	for wheel in _wheels:
+		if not wheel.front:
+			result.append({"grounded": wheel.grounded, "position": wheel.contact_point,
+				"normal": wheel.contact_normal, "surface": wheel.surface})
+	return result
+
+
 func get_grounded_wheel_count() -> int:
 	var count := 0
 	for wheel in _wheels:
@@ -1015,6 +1072,7 @@ func get_grounded_wheel_count() -> int:
 
 func reset_to(transform_in: Transform3D) -> void:
 	global_transform = transform_in
+	reset_physics_interpolation()
 	linear_velocity = Vector3.ZERO
 	angular_velocity = Vector3.ZERO
 	_gear = 1

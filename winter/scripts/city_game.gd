@@ -1,0 +1,257 @@
+extends Node3D
+
+## Existing WRS-2 car/controls on the imported map. No code for the source
+## archive's flying mode, scoring, missions, HUD or vehicle is used here.
+const WORLD := preload("res://scripts/city_world.gd")
+const VEHICLE := preload("res://scripts/vehicle.gd")
+const CAR := preload("res://scripts/car_model.gd")
+const CAMERA := preload("res://scripts/wrs2_camera.gd")
+const TOUCH := preload("res://scripts/touch_controls.gd")
+const ENGINE := preload("res://assets/audio/engine_loop.wav")
+const WIND := preload("res://assets/audio/wind_loop.wav")
+
+var _world: WRS2CityWorld
+var _vehicle: WRS2Vehicle
+var _camera: WRS2Camera
+var _touch: WRS2Touch
+var _car: WRS2CarModel
+var _engine: AudioStreamPlayer
+var _wind: AudioStreamPlayer
+var _smoke := false
+var _ready_ok := false
+
+func _ready() -> void:
+	_smoke = "--wrs2-smoke" in OS.get_cmdline_user_args() or "--native-smoke" in OS.get_cmdline_user_args()
+	_world = WORLD.new()
+	_world.name = "ImportedCityMap"
+	add_child(_world)
+	if not _world.build():
+		push_error("City map failed to load")
+		if _smoke:
+			print("[wrs2-smoke] FAIL city map could not load")
+			get_tree().quit(1)
+		return
+	_vehicle = VEHICLE.new()
+	_vehicle.name = "Vehicle"
+	_vehicle.enable_ray_diagnostics(_smoke)
+	_vehicle.set_surface_probe(Callable(_world, "surface_at"))
+	var body := CollisionShape3D.new()
+	body.name = "BodyShape"
+	var box := BoxShape3D.new()
+	box.size = Vector3(1.85, 0.90, 4.30)
+	body.shape = box
+	body.position = Vector3(0.0, 0.52, 0.0)
+	_vehicle.add_child(body)
+	_car = CAR.new()
+	if not _car.load_model():
+		push_error("City map: existing car model failed to load")
+		if _smoke:
+			print("[wrs2-smoke] FAIL missing car model")
+			get_tree().quit(1)
+		return
+	_vehicle.attach_model(_car)
+	add_child(_vehicle)
+	_vehicle.reset_to(_world.spawn_transform())
+	_camera = CAMERA.new()
+	_camera.name = "Camera"
+	_camera.mode_changed.connect(_camera_changed)
+	add_child(_camera)
+	_camera.set_target(_vehicle)
+	_touch = TOUCH.new()
+	_touch.name = "TouchControls"
+	_touch.drift_toggled.connect(_vehicle.set_drift_mode)
+	_touch.camera_toggled.connect(_camera.cycle_mode)
+	_touch.reset_requested.connect(_reset_car)
+	_touch.look_dragged.connect(_look_dragged)
+	_touch.look_released.connect(_camera.end_look)
+	add_child(_touch)
+	_engine = _loop(ENGINE, -10.0)
+	_wind = _loop(WIND, -34.0)
+	_ready_ok = true
+	if _smoke:
+		_smoke_test()
+
+func _loop(stream: AudioStream, volume: float) -> AudioStreamPlayer:
+	var player := AudioStreamPlayer.new()
+	var wav := stream as AudioStreamWAV
+	if wav != null:
+		wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+		wav.loop_end = int(wav.get_length() * wav.mix_rate)
+	player.stream = stream
+	player.volume_db = volume
+	add_child(player)
+	player.play()
+	return player
+
+func _physics_process(_delta: float) -> void:
+	if not _ready_ok:
+		return
+	if not _smoke:
+		var state := _touch.get_input_state()
+		var throttle := float(state.get("throttle", 0.0))
+		var brake := float(state.get("brake", 0.0))
+		var steer := float(state.get("steer", 0.0))
+		if Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP):
+			throttle = 1.0
+		if Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_DOWN):
+			brake = 1.0
+		if Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT):
+			steer = -1.0
+		if Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT):
+			steer = 1.0
+		_vehicle.set_input(throttle, brake, steer, Input.is_physical_key_pressed(KEY_SPACE))
+	if _vehicle.global_position.y < _world.height_at(_vehicle.global_position.x, _vehicle.global_position.z) - 80.0:
+		_reset_car()
+
+func _process(_delta: float) -> void:
+	if not _ready_ok:
+		return
+	_world.update_streaming(_vehicle.global_position)
+	var state := _vehicle.get_drive_state()
+	var rpm := float(state["rpm"])
+	var speed := float(state["speed_mps"])
+	_touch.speed_kmh = speed * 3.6
+	_touch.rpm_ratio = clampf((rpm - WRS2Vehicle.IDLE_RPM) / (WRS2Vehicle.REDLINE_RPM - WRS2Vehicle.IDLE_RPM), 0.0, 1.0)
+	_touch.gear = int(state["gear"])
+	_touch.surface = String(state["surface"])
+	_touch.drift_amount = float(state["drift_amount"])
+	_touch.skid = float(state["skid"])
+	_touch.camera_label = _camera.get_mode_label()
+	_engine.pitch_scale = lerpf(_engine.pitch_scale, clampf(rpm / 3900.0, 0.55, 2.2), 0.12)
+	_engine.volume_db = lerpf(-16.0, -5.0, clampf(float(state["engine_load"]) * 0.7 + absf(speed) / 90.0, 0.0, 1.0))
+	_wind.volume_db = lerpf(-34.0, -12.0, clampf(absf(speed) / 50.0, 0.0, 1.0))
+
+func _camera_changed(mode: int, label: String) -> void:
+	if _car != null:
+		_car.set_glass_view(mode == WRS2Camera.MODE_COCKPIT)
+	if _touch != null:
+		_touch.camera_label = label
+
+func _look_dragged(delta: Vector2) -> void:
+	_camera.add_look(delta.x, delta.y)
+
+func _reset_car() -> void:
+	_world._ensure_area(_world.spawn_transform().origin, true)
+	_vehicle.reset_to(_world.spawn_transform())
+	_vehicle.set_input(0.0, 0.0, 0.0, false)
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.physical_keycode == KEY_R:
+			_reset_car()
+		elif event.physical_keycode == KEY_C:
+			_camera.cycle_mode()
+
+## Physics and packed-export smoke: real input, wheel rays and collision.
+func _smoke_test() -> void:
+	var failures: Array[String] = []
+	# A full braking step must not turn a slow wheel backwards (or forwards
+	# when reversing). Also confirm drive is not suppressed without brakes.
+	if WRS2Vehicle.integrate_braked_wheel(1.0, 0.0, 3100.0, 1.0 / 60.0) != 0.0:
+		failures.append("brake impulse reversed forward wheel")
+	if WRS2Vehicle.integrate_braked_wheel(-1.0, 0.0, 3100.0, 1.0 / 60.0) != 0.0:
+		failures.append("brake impulse reversed rearward wheel")
+	if WRS2Vehicle.integrate_braked_wheel(0.0, 145.0, 0.0, 0.01) <= 0.0:
+		failures.append("drive torque failed to spin free wheel")
+	var city: Dictionary = _world.data["cities"][0]
+	var spawn := _world.spawn_transform()
+	var space := get_world_3d().direct_space_state
+	for i in 120:
+		await get_tree().physics_frame
+	if _vehicle.get_grounded_wheel_count() < 4:
+		failures.append("spawn wheels are not grounded")
+	var start := _vehicle.global_position
+	var peak_speed := 0.0
+	_vehicle.set_input(0.55, 0.0, 0.0, false)
+	for i in 240:
+		await get_tree().physics_frame
+		peak_speed = maxf(peak_speed, absf(float(_vehicle.get_drive_state()["speed_mps"])))
+	_vehicle.set_input(0.0, 0.0, 0.0, false)
+	var travel := start.distance_to(_vehicle.global_position)
+	if travel < 8.0 or peak_speed < 3.0:
+		failures.append("car did not drive from city spawn")
+	if _world.surface_at(spawn.origin) != "asphalt":
+		failures.append("city street is not asphalt")
+	var block := Vector3(float(city["ox"]) + 50.0, float(city["y"]) + 4.0, float(city["oz"]) + 50.0)
+	if _world.surface_at(block) != "grass":
+		failures.append("city block is not distinct from street")
+	# Horizontal ray through a known imported building, not merely a node test.
+	var sample: Dictionary = _world.building_probe
+	if sample.is_empty():
+		failures.append("no imported building sample")
+	else:
+		var centre: Vector3 = sample["position"]
+		var extent: Vector3 = sample["scale"]
+		var mid := centre + Vector3.UP * minf(extent.y * 0.5, 8.0)
+		var query := PhysicsRayQueryParameters3D.create(mid + Vector3.LEFT * (extent.x * 0.5 + 3.0), mid, 1, [_vehicle.get_rid()])
+		var building_hit := space.intersect_ray(query)
+		if building_hit.is_empty() or String((building_hit["collider"] as Node).name) != "Buildings":
+			failures.append("imported building did not block ray")
+	# Test real suspension and motion on streets of two other towns. Teleports
+	# select test starts; these short runs do not claim an end-to-end map drive.
+	var town_runs: Array = []
+	for index: int in [1, 2]:
+		var town: Dictionary = _world.data["cities"][index]
+		var start_pos := Vector3(float(town["cx"]) - 100.0, float(town["y"]) + 0.85,
+			float(town["oz"]) + roundf(float(town["nz"]) / 2.0) * 100.0)
+		_world._ensure_area(start_pos, true)
+		_vehicle.reset_to(Transform3D(Basis.looking_at(Vector3.RIGHT, Vector3.UP), start_pos))
+		_vehicle.set_input(0.0, 0.0, 0.0, false)
+		for frame in 105:
+			await get_tree().physics_frame
+		var grounded := _vehicle.get_grounded_wheel_count()
+		var town_start := _vehicle.global_position
+		_vehicle.set_input(0.55, 0.0, 0.0, false)
+		for frame in 120:
+			await get_tree().physics_frame
+		_vehicle.set_input(0.0, 0.0, 0.0, false)
+		var town_travel := town_start.distance_to(_vehicle.global_position)
+		town_runs.append({"name": town["name"], "grounded": grounded, "travel_m": town_travel})
+		if grounded < 4 or town_travel < 2.0:
+			failures.append("town %d lacks drivable street" % index)
+	# The archive also contains intercity road ribbons over carved terrain. Check
+	# actual contact height and drive along one country road and one highway.
+	var road_runs: Array = []
+	for chain_index: int in [0, 1]:
+		var chain: Dictionary = _world.data["chains"][chain_index]
+		var xs: Array = chain["x"]
+		var ys: Array = chain["y"]
+		var zs: Array = chain["z"]
+		var i := int(xs.size() / 2)
+		var road_point := Vector3(xs[i], ys[i], zs[i])
+		var direction := Vector3(float(xs[i + 1]) - float(xs[i - 1]), 0.0, float(zs[i + 1]) - float(zs[i - 1])).normalized()
+		_world._ensure_area(road_point, true)
+		await get_tree().physics_frame
+		var query := PhysicsRayQueryParameters3D.create(road_point + Vector3.UP * 20.0, road_point - Vector3.UP * 20.0, 1, [_vehicle.get_rid()])
+		var hit := space.intersect_ray(query)
+		var error := INF
+		if not hit.is_empty():
+			var hit_position: Vector3 = hit["position"]
+			error = hit_position.y - road_point.y
+		if hit.is_empty() or absf(error) > 1.5:
+			failures.append("intercity road %d contact height %.2f" % [chain_index, error])
+		_vehicle.reset_to(Transform3D(Basis.looking_at(direction, Vector3.UP), road_point + Vector3.UP * 0.9))
+		_vehicle.set_input(0.0, 0.0, 0.0, false)
+		for frame in 105:
+			await get_tree().physics_frame
+		var grounded := _vehicle.get_grounded_wheel_count()
+		var road_start := _vehicle.global_position
+		_vehicle.set_input(0.55, 0.0, 0.0, false)
+		for frame in 120:
+			await get_tree().physics_frame
+		_vehicle.set_input(0.0, 0.0, 0.0, false)
+		var road_travel := road_start.distance_to(_vehicle.global_position)
+		road_runs.append({"kind": chain["kind"], "grounded": grounded, "travel_m": road_travel, "contact_error_m": error})
+		if grounded < 3 or road_travel < 2.0:
+			failures.append("intercity road %d not drivable" % chain_index)
+	var stats := {"cities": _world.data["cities"].size(), "road_bins": _world._surface_bins.size(),
+		"spawn": str(spawn.origin), "travel_m": travel, "peak_speed_mps": peak_speed,
+		"grounded": _vehicle.get_grounded_wheel_count(), "tiles": _world._tiles.size(), "town_runs": town_runs, "road_runs": road_runs}
+	if int(stats["cities"]) != 6 or int(stats["road_bins"]) < 20:
+		failures.append("imported map incomplete")
+	if failures.is_empty():
+		print("[wrs2-smoke] PASS ", JSON.stringify(stats))
+	else:
+		print("[wrs2-smoke] FAIL ", str(failures), " ", JSON.stringify(stats))
+	await get_tree().process_frame
+	get_tree().quit(0 if failures.is_empty() else 1)

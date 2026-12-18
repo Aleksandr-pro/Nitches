@@ -598,7 +598,14 @@ func surface_at(world_position: Vector3, hint_section: int = 0) -> String:
 	var info := nearest(world_position, hint_section)
 	if info.is_empty():
 		return "snow"
-	var distance: float = info["distance"]
+	# nearest() finds a sampled centreline point, not the nearest point on a
+	# segment. Its radial distance includes up to 5 m of ALONG-road distance,
+	# falsely classifying the middle of a 9 m wide road as shoulder every
+	# 10 m. Only the cross-road component determines the surface under a wheel.
+	var centre: Vector3 = info["pos"]
+	var heading: float = info["heading"]
+	var road_normal := Vector3(cos(heading), 0.0, -sin(heading))
+	var distance := absf((world_position - centre).dot(road_normal))
 	var half_width: float = info["half_width"]
 	if distance > half_width:
 		# Off the driving surface: ploughed snow either side.
