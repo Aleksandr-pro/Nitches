@@ -205,11 +205,29 @@ func _smoke_test() -> void:
 		var grounded := _vehicle.get_grounded_wheel_count()
 		var town_start := _vehicle.global_position
 		_vehicle.set_input(0.55, 0.0, 0.0, false)
+		var asphalt_samples := 0
 		for frame in 120:
 			await get_tree().physics_frame
+			asphalt_samples += _surface_contact_count("asphalt")
+		var before_turn := _vehicle.global_rotation.y
+		_vehicle.set_input(0.25, 0.0, 0.25, false)
+		for frame in 60:
+			await get_tree().physics_frame
+			asphalt_samples += _surface_contact_count("asphalt")
+		var turn_deg := rad_to_deg(angle_difference(before_turn, _vehicle.global_rotation.y))
+		var speed_at_brake := _vehicle.linear_velocity.length()
+		_vehicle.set_input(0.0, 1.0, 0.0, false)
+		for frame in 60:
+			await get_tree().physics_frame
+			asphalt_samples += _surface_contact_count("asphalt")
+		var speed_after_brake := _vehicle.linear_velocity.length()
 		_vehicle.set_input(0.0, 0.0, 0.0, false)
 		var town_travel := town_start.distance_to(_vehicle.global_position)
-		town_runs.append({"name": town["name"], "grounded": grounded, "travel_m": town_travel})
+		town_runs.append({"name": town["name"], "grounded": grounded, "travel_m": town_travel,
+			"asphalt_contact_fraction": float(asphalt_samples) / 960.0, "turn_deg": turn_deg,
+			"brake_start_mps": speed_at_brake, "brake_end_mps": speed_after_brake})
+		if asphalt_samples < 720 or absf(turn_deg) < 0.25 or speed_after_brake >= speed_at_brake:
+			failures.append("town %d surface, steering or braking check failed" % index)
 		if grounded < 4 or town_travel < 2.0:
 			failures.append("town %d lacks drivable street" % index)
 	# The archive also contains intercity road ribbons over carved terrain. Check
@@ -240,11 +258,29 @@ func _smoke_test() -> void:
 		var grounded := _vehicle.get_grounded_wheel_count()
 		var road_start := _vehicle.global_position
 		_vehicle.set_input(0.55, 0.0, 0.0, false)
+		var asphalt_samples := 0
 		for frame in 120:
 			await get_tree().physics_frame
+			asphalt_samples += _surface_contact_count("asphalt")
+		var before_turn := _vehicle.global_rotation.y
+		_vehicle.set_input(0.25, 0.0, 0.25, false)
+		for frame in 60:
+			await get_tree().physics_frame
+			asphalt_samples += _surface_contact_count("asphalt")
+		var turn_deg := rad_to_deg(angle_difference(before_turn, _vehicle.global_rotation.y))
+		var speed_at_brake := _vehicle.linear_velocity.length()
+		_vehicle.set_input(0.0, 1.0, 0.0, false)
+		for frame in 60:
+			await get_tree().physics_frame
+			asphalt_samples += _surface_contact_count("asphalt")
+		var speed_after_brake := _vehicle.linear_velocity.length()
 		_vehicle.set_input(0.0, 0.0, 0.0, false)
 		var road_travel := road_start.distance_to(_vehicle.global_position)
-		road_runs.append({"kind": chain["kind"], "grounded": grounded, "travel_m": road_travel, "contact_error_m": error})
+		road_runs.append({"kind": chain["kind"], "grounded": grounded, "travel_m": road_travel, "contact_error_m": error,
+			"asphalt_contact_fraction": float(asphalt_samples) / 960.0, "turn_deg": turn_deg,
+			"brake_start_mps": speed_at_brake, "brake_end_mps": speed_after_brake})
+		if asphalt_samples < 600 or absf(turn_deg) < 0.25 or speed_after_brake >= speed_at_brake:
+			failures.append("intercity road %d surface, steering or braking check failed" % chain_index)
 		if grounded < 3 or road_travel < 2.0:
 			failures.append("intercity road %d not drivable" % chain_index)
 	# Find a source-derived roadside dirt patch and run on real streamed
@@ -287,25 +323,32 @@ func _smoke_test() -> void:
 				dirt_contacts += 1
 		var dirt_start := _vehicle.global_position
 		_vehicle.set_input(0.55, 0.0, 0.0, false)
+		var dirt_samples := 0
 		for frame in 120:
 			await get_tree().physics_frame
+			dirt_samples += _surface_contact_count("dirt")
 		var speed_before := _vehicle.linear_velocity.length()
+		var before_turn := _vehicle.global_rotation.y
 		_vehicle.set_input(0.25, 0.0, 0.25, false)
 		for frame in 60:
 			await get_tree().physics_frame
+			dirt_samples += _surface_contact_count("dirt")
+		var turn_deg := rad_to_deg(angle_difference(before_turn, _vehicle.global_rotation.y))
 		var speed_at_brake := _vehicle.linear_velocity.length()
 		_vehicle.set_input(0.0, 1.0, 0.0, false)
 		for frame in 60:
 			await get_tree().physics_frame
+			dirt_samples += _surface_contact_count("dirt")
 		var speed_after := _vehicle.linear_velocity.length()
 		var dirt_travel := dirt_start.distance_to(_vehicle.global_position)
 		dirt_run = {"found": true, "start": str(dirt_sample), "dirt_contacts": dirt_contacts,
 			"travel_m": dirt_travel, "speed_before_turn_mps": speed_before,
-			"speed_at_brake_mps": speed_at_brake, "speed_after_brake_mps": speed_after}
+			"speed_at_brake_mps": speed_at_brake, "speed_after_brake_mps": speed_after,
+			"dirt_contact_fraction": float(dirt_samples) / 960.0, "turn_deg": turn_deg}
 		if dirt_contacts < 3 or dirt_travel < 2.0 or speed_at_brake < 1.0:
 			failures.append("source dirt verge did not support a short drive")
-		if speed_after >= speed_at_brake:
-			failures.append("source dirt verge did not slow under braking")
+		if speed_after >= speed_at_brake or absf(turn_deg) < 0.25 or dirt_samples < 480:
+			failures.append("source dirt verge steering, contact or braking failed")
 	var handling: Dictionary = await _handling_benchmark()
 	if not bool(handling["braking_stopped"]) or absf(float(handling["steer_heading_deg"])) < 5.0:
 		failures.append("handling benchmark failed to stop or turn")
@@ -345,6 +388,14 @@ func _smoke_test() -> void:
 	await get_tree().process_frame
 	get_tree().quit(0 if failures.is_empty() else 1)
 
+
+# Count actual grounded tyre contacts, rather than the body-centre surface.
+func _surface_contact_count(surface: String) -> int:
+	var count := 0
+	for wheel in _vehicle._wheels:
+		if wheel.grounded and wheel.surface == surface:
+			count += 1
+	return count
 
 func _benchmark_surface(_position: Vector3) -> String:
 	return _benchmark_surface_name
