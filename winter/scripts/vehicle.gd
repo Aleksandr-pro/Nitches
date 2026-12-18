@@ -493,7 +493,7 @@ func _physics_process(delta: float) -> void:
 			spin += wheel.angular_velocity
 		spin /= maxf(float(_wheels.size()), 1.0)
 		_car_model.update_wheels(delta, spin * WHEEL_RADIUS,
-			clampf(_steer_angle / 0.72, -1.0, 1.0))
+			clampf(_steer_angle / 0.58, -1.0, 1.0))
 		for wheel in _wheels:
 			var name := "Wheel_" + ("F" if wheel.front else "R") + ("L" if wheel.left else "R")
 			var length := wheel.suspension_length if wheel.grounded else SUSPENSION_REST + SUSPENSION_TRAVEL
