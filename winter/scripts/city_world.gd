@@ -133,7 +133,7 @@ func _tile_for(p: Vector3) -> Vector2i:
 func update_streaming(p: Vector3) -> void:
 	_ensure_area(p, false)
 	if not _pending.is_empty():
-		var next := _pending.pop_front()
+		var next: Vector2i = _pending.pop_front()
 		if not _tiles.has(next):
 			_build_terrain(next)
 

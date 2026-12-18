@@ -236,7 +236,8 @@ jobs:
           while IFS= read -r script; do
             if ! "$GODOT_BIN" --headless --path "$PROJECT_PATH" \
                 --check-only --script "$script" > "$RUNNER_TEMP/parse.log" 2>&1; then
-              echo "::error title=WRS-2 parse::$(grep -m1 -E 'Parse Error|SCRIPT ERROR' "$RUNNER_TEMP/parse.log" | cut -c1-400) in ${script}"
+              PARSE_DETAIL="$(grep -m1 -A2 -E 'Parse Error|SCRIPT ERROR' "$RUNNER_TEMP/parse.log" | tr '\n' ' ' | cut -c1-800)"
+              echo "::error title=WRS-2 parse::${PARSE_DETAIL} in ${script}"
               parse_fail=1
             fi
           done < <(cd "$PROJECT_PATH" && find scripts -name '*.gd' | sed "s|^|res://|")
