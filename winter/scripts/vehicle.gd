@@ -96,7 +96,10 @@ const DRIVETRAIN_EFFICIENCY := 0.88
 const AWD_FRONT_SHARE := 0.45
 
 # ------------------------------------------------------------------- brakes
-const MAX_BRAKE_TORQUE := 3100.0        # per wheel, Nm
+# Usable service brake demand per wheel. The old 3100 Nm exceeded the
+# tyre's reaction torque by over 2x at the 60 Hz wheel step, forcing the
+# tyre into a long locked-wheel slide before ABS could recover.
+const MAX_BRAKE_TORQUE := 1500.0        # per wheel, Nm
 const HANDBRAKE_TORQUE := 4200.0
 
 # --------------------------------------------------------------------- tyres
