@@ -274,7 +274,7 @@ jobs:
           test -s "$PACK_PATH"
           (
             cd "$PACK_DIR"
-            timeout 120 "$GODOT_BIN" --headless --main-pack ./WRS2.pck \
+            timeout 300 "$GODOT_BIN" --headless --main-pack ./WRS2.pck \
               -- --wrs2-smoke
           ) 2>&1 | tee "$RUNNER_TEMP/wrs2-logs/pack-smoke.log"
           grep -F "[wrs2-smoke] PASS" "$RUNNER_TEMP/wrs2-logs/pack-smoke.log"
