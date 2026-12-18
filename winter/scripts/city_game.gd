@@ -19,6 +19,7 @@ var _engine: AudioStreamPlayer
 var _wind: AudioStreamPlayer
 var _smoke := false
 var _ready_ok := false
+var _benchmark := false
 
 func _ready() -> void:
 	_smoke = "--wrs2-smoke" in OS.get_cmdline_user_args() or "--native-smoke" in OS.get_cmdline_user_args()
@@ -106,7 +107,8 @@ func _physics_process(_delta: float) -> void:
 func _process(_delta: float) -> void:
 	if not _ready_ok:
 		return
-	_world.update_streaming(_vehicle.global_position)
+	if not _benchmark:
+		_world.update_streaming(_vehicle.global_position)
 	var state := _vehicle.get_drive_state()
 	var rpm := float(state["rpm"])
 	var speed := float(state["speed_mps"])
@@ -244,7 +246,13 @@ func _smoke_test() -> void:
 		road_runs.append({"kind": chain["kind"], "grounded": grounded, "travel_m": road_travel, "contact_error_m": error})
 		if grounded < 3 or road_travel < 2.0:
 			failures.append("intercity road %d not drivable" % chain_index)
-	var stats := {"cities": _world.data["cities"].size(), "road_bins": _world._surface_bins.size(),
+	var handling: Dictionary = await _handling_benchmark()
+	if not bool(handling["braking_stopped"]) or absf(float(handling["steer_heading_deg"])) < 5.0:
+		failures.append("handling benchmark failed to stop or turn")
+	# Regression limit, NOT a claim of meeting the real car's 46.6 m result.
+	if float(handling["braking_distance_m"]) > 66.0:
+		failures.append("dry asphalt braking regression")
+	var stats := {"handling": handling, "cities": _world.data["cities"].size(), "road_bins": _world._surface_bins.size(),
 		"spawn": str(spawn.origin), "travel_m": travel, "peak_speed_mps": peak_speed,
 		"grounded": _vehicle.get_grounded_wheel_count(), "tiles": _world._tiles.size(), "town_runs": town_runs, "road_runs": road_runs}
 	if int(stats["cities"]) != 6 or int(stats["road_bins"]) < 20:
@@ -255,3 +263,67 @@ func _smoke_test() -> void:
 		print("[wrs2-smoke] FAIL ", str(failures), " ", JSON.stringify(stats))
 	await get_tree().process_frame
 	get_tree().quit(0 if failures.is_empty() else 1)
+
+
+func _benchmark_surface(_position: Vector3) -> String:
+	return "asphalt"
+
+# Controlled, level dry asphalt, separate from map geometry. Entry speed is
+# seeded (not a 0-70 acceleration test) and braking ends at 1 m/s to avoid
+# triggering the game's automatic reverse selection at a standstill.
+func _handling_benchmark() -> Dictionary:
+	_benchmark = true
+	var floor_body := StaticBody3D.new()
+	var shape_node := CollisionShape3D.new()
+	var shape := BoxShape3D.new()
+	shape.size = Vector3(500.0, 1.0, 500.0)
+	shape_node.shape = shape
+	floor_body.add_child(shape_node)
+	floor_body.position = Vector3(10000.0, -0.5, 10000.0)
+	add_child(floor_body)
+	_vehicle.set_surface_probe(Callable(self, "_benchmark_surface"))
+	var pose := Transform3D(Basis.IDENTITY, Vector3(10000.0, 0.85, 10080.0))
+	_vehicle.set_input(0.0, 0.0, 0.0, false)
+	_vehicle.reset_to(pose)
+	for frame in 120:
+		await get_tree().physics_frame
+	var initial_speed := 70.0 * 0.44704
+	_vehicle.linear_velocity = Vector3(0.0, 0.0, -initial_speed)
+	for wheel in _vehicle._wheels:
+		wheel.angular_velocity = initial_speed / WRS2Vehicle.WHEEL_RADIUS
+	var brake_start := _vehicle.global_position
+	_vehicle.set_input(0.0, 1.0, 0.0, false)
+	var stopped := false
+	var brake_frames := 0
+	for frame in 600:
+		await get_tree().physics_frame
+		brake_frames += 1
+		if absf(float(_vehicle.get_drive_state()["speed_mps"])) < 1.0:
+			stopped = true
+			break
+	var brake_end := _vehicle.global_position
+	var brake_end_speed := absf(float(_vehicle.get_drive_state()["speed_mps"]))
+	_vehicle.set_input(0.0, 0.0, 0.0, false)
+	_vehicle.reset_to(pose)
+	for frame in 120:
+		await get_tree().physics_frame
+	var steer_speed := 8.0
+	_vehicle.linear_velocity = Vector3(0.0, 0.0, -steer_speed)
+	for wheel in _vehicle._wheels:
+		wheel.angular_velocity = steer_speed / WRS2Vehicle.WHEEL_RADIUS
+	var turn_start := _vehicle.global_position
+	_vehicle.set_input(0.20, 0.0, 1.0, false)
+	for frame in 180:
+		await get_tree().physics_frame
+	var forward := -_vehicle.global_transform.basis.z
+	var heading := rad_to_deg(atan2(forward.x, -forward.z))
+	var turn_end := _vehicle.global_position
+	var chord := Vector2(turn_end.x - turn_start.x, turn_end.z - turn_start.z).length()
+	var denominator := 2.0 * absf(sin(deg_to_rad(heading) * 0.5))
+	var approx_radius := chord / maxf(denominator, 0.001)
+	_vehicle.set_input(0.0, 0.0, 0.0, false)
+	return {"braking_start_kmh": initial_speed * 3.6,
+		"braking_end_mps": brake_end_speed,
+		"braking_stopped": stopped, "braking_distance_m": brake_start.distance_to(brake_end),
+		"braking_time_s": float(brake_frames) / 60.0, "steer_heading_deg": heading,
+		"steer_chord_m": chord, "steer_approx_radius_m": approx_radius}
