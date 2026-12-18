@@ -321,9 +321,93 @@ func _handling_benchmark() -> Dictionary:
 	var chord := Vector2(turn_end.x - turn_start.x, turn_end.z - turn_start.z).length()
 	var denominator := 2.0 * absf(sin(deg_to_rad(heading) * 0.5))
 	var approx_radius := chord / maxf(denominator, 0.001)
+	var low_speed_turn: Dictionary = await _benchmark_turn_circle(pose)
+	var high_speed_turn: Dictionary = await _benchmark_high_speed(pose)
 	_vehicle.set_input(0.0, 0.0, 0.0, false)
-	return {"braking_start_kmh": initial_speed * 3.6,
+	return {"low_speed_circle": low_speed_turn, "high_speed_step": high_speed_turn,
+		"braking_start_kmh": initial_speed * 3.6,
 		"braking_end_mps": brake_end_speed,
 		"braking_stopped": stopped, "braking_distance_m": brake_start.distance_to(brake_end),
 		"braking_time_s": float(brake_frames) / 60.0, "steer_heading_deg": heading,
 		"steer_chord_m": chord, "steer_approx_radius_m": approx_radius}
+
+
+# Full-lock, low-speed circle. Ignore the initial half turn (steering ramp and
+# transient); then measure the centre-of-body path over a complete revolution.
+# This is NOT the manufacturer's kerb-to-kerb outer-wheel turning diameter.
+func _benchmark_turn_circle(pose: Transform3D) -> Dictionary:
+	_vehicle.set_input(0.0, 0.0, 0.0, false)
+	_vehicle.reset_to(pose)
+	for frame in 120:
+		await get_tree().physics_frame
+	var start_speed := 5.0
+	_vehicle.linear_velocity = Vector3(0.0, 0.0, -start_speed)
+	for wheel in _vehicle._wheels:
+		wheel.angular_velocity = start_speed / WRS2Vehicle.WHEEL_RADIUS
+	var previous_yaw := _vehicle.global_rotation.y
+	var total_yaw := 0.0
+	var measuring := false
+	var measurement_yaw := 0.0
+	var low := Vector2.ZERO
+	var high := Vector2.ZERO
+	var speed_sum := 0.0
+	var samples := 0
+	var complete := false
+	for frame in 2400:
+		var speed := _vehicle.linear_velocity.length()
+		# Proportional speed hold, using only throttle, never reset velocity.
+		_vehicle.set_input(clampf(0.12 + (start_speed - speed) * 0.12, 0.0, 0.5), 0.0, 1.0, false)
+		await get_tree().physics_frame
+		var yaw := _vehicle.global_rotation.y
+		total_yaw += angle_difference(previous_yaw, yaw)
+		previous_yaw = yaw
+		var point := Vector2(_vehicle.global_position.x, _vehicle.global_position.z)
+		if not measuring and absf(total_yaw) >= PI:
+			measuring = true
+			measurement_yaw = total_yaw
+			low = point
+			high = point
+		if measuring:
+			low = Vector2(minf(low.x, point.x), minf(low.y, point.y))
+			high = Vector2(maxf(high.x, point.x), maxf(high.y, point.y))
+			speed_sum += _vehicle.linear_velocity.length()
+			samples += 1
+			if absf(total_yaw - measurement_yaw) >= TAU:
+				complete = true
+				break
+	return {"complete": complete, "heading_change_deg": rad_to_deg(total_yaw),
+		"body_path_extent_x_m": high.x - low.x if complete else null,
+		"body_path_extent_z_m": high.y - low.y if complete else null,
+		"mean_speed_kmh": speed_sum / maxf(float(samples), 1.0) * 3.6,
+		"samples": samples, "target_speed_kmh": start_speed * 3.6}
+
+
+# A repeatable 90 km/h steering step followed by release; no claim that the
+# step is a standard manoeuvre or proves subjective safety/stability.
+func _benchmark_high_speed(pose: Transform3D) -> Dictionary:
+	_vehicle.set_input(0.0, 0.0, 0.0, false)
+	_vehicle.reset_to(pose)
+	for frame in 120:
+		await get_tree().physics_frame
+	var speed := 25.0
+	_vehicle.linear_velocity = Vector3(0.0, 0.0, -speed)
+	for wheel in _vehicle._wheels:
+		wheel.angular_velocity = speed / WRS2Vehicle.WHEEL_RADIUS
+	var max_slip_deg := 0.0
+	var min_up := 1.0
+	var min_grounded := 4
+	for frame in 240:
+		_vehicle.set_input(0.0, 0.0, 0.25 if frame < 120 else 0.0, false)
+		await get_tree().physics_frame
+		var velocity := _vehicle.linear_velocity
+		var forward := -_vehicle.global_transform.basis.z
+		var horizontal_velocity := Vector2(velocity.x, velocity.z)
+		var horizontal_forward := Vector2(forward.x, forward.z)
+		if horizontal_velocity.length() > 2.0:
+			max_slip_deg = maxf(max_slip_deg, absf(rad_to_deg(horizontal_forward.angle_to(horizontal_velocity))))
+		min_up = minf(min_up, _vehicle.global_transform.basis.y.normalized().y)
+		min_grounded = mini(min_grounded, _vehicle.get_grounded_wheel_count())
+	return {"initial_speed_kmh": speed * 3.6, "steer": 0.25, "steer_s": 2.0,
+		"release_s": 2.0, "max_body_velocity_angle_deg": max_slip_deg,
+		"min_up_dot": min_up, "min_grounded_wheels": min_grounded,
+		"end_speed_kmh": _vehicle.linear_velocity.length() * 3.6}
