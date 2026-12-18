@@ -249,6 +249,9 @@ func _smoke_test() -> void:
 	var handling: Dictionary = await _handling_benchmark()
 	if not bool(handling["braking_stopped"]) or absf(float(handling["steer_heading_deg"])) < 5.0:
 		failures.append("handling benchmark failed to stop or turn")
+	# Regression limit, NOT a claim of meeting the real car's 46.6 m result.
+	if float(handling["braking_distance_m"]) > 66.0:
+		failures.append("dry asphalt braking regression")
 	var stats := {"handling": handling, "cities": _world.data["cities"].size(), "road_bins": _world._surface_bins.size(),
 		"spawn": str(spawn.origin), "travel_m": travel, "peak_speed_mps": peak_speed,
 		"grounded": _vehicle.get_grounded_wheel_count(), "tiles": _world._tiles.size(), "town_runs": town_runs, "road_runs": road_runs}
