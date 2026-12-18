@@ -460,6 +460,11 @@ func _physics_process(delta: float) -> void:
 	# Touch arrows are digital: old lock was still 24 degrees at 50 km/h,
 	# demanding more grip than snow tyres can give from a single button press.
 	var lock := maxf(0.075, 0.58 / (1.0 + speed_kmh / 22.0))
+	# Extra parking lock fades smoothly to zero at 45 km/h. This leaves the
+	# original high-speed steering response untouched while reducing the
+	# low-speed circle; tune against the full-circle benchmark, not a chord.
+	var parking_blend := clampf(1.0 - speed_kmh / 45.0, 0.0, 1.0)
+	lock += 0.14 * parking_blend * parking_blend
 	var target_angle := _steer * lock
 	# Drift assist steers gently into the actual lateral slide. It only works
 	# while travelling forwards and on the ground, and never applies yaw torque:
@@ -488,7 +493,7 @@ func _physics_process(delta: float) -> void:
 			spin += wheel.angular_velocity
 		spin /= maxf(float(_wheels.size()), 1.0)
 		_car_model.update_wheels(delta, spin * WHEEL_RADIUS,
-			clampf(_steer_angle / 0.58, -1.0, 1.0))
+			clampf(_steer_angle / 0.72, -1.0, 1.0))
 		for wheel in _wheels:
 			var name := "Wheel_" + ("F" if wheel.front else "R") + ("L" if wheel.left else "R")
 			var length := wheel.suspension_length if wheel.grounded else SUSPENSION_REST + SUSPENSION_TRAVEL
