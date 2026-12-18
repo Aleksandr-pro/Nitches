@@ -20,6 +20,7 @@ var _wind: AudioStreamPlayer
 var _smoke := false
 var _ready_ok := false
 var _benchmark := false
+var _benchmark_surface_name := "asphalt"
 
 func _ready() -> void:
 	_smoke = "--wrs2-smoke" in OS.get_cmdline_user_args() or "--native-smoke" in OS.get_cmdline_user_args()
@@ -259,6 +260,17 @@ func _smoke_test() -> void:
 		failures.append("low-speed circle did not complete at low speed")
 	if float(step["min_up_dot"]) < 0.8 or int(step["min_grounded_wheels"]) < 2:
 		failures.append("high-speed step lost basic stability")
+	var opposite_circle: Dictionary = handling["opposite_circle"]
+	var opposite_step: Dictionary = handling["opposite_step"]
+	var grass: Dictionary = handling["grass_braking"]
+	if not bool(opposite_circle["complete"]) or float(opposite_circle["mean_speed_kmh"]) > 18.0:
+		failures.append("opposite low-speed circle did not complete at low speed")
+	if float(circle["heading_change_deg"]) * float(opposite_circle["heading_change_deg"]) >= 0.0:
+		failures.append("steering directions did not turn oppositely")
+	if float(opposite_step["min_up_dot"]) < 0.8 or int(opposite_step["min_grounded_wheels"]) < 2:
+		failures.append("opposite high-speed step lost basic stability")
+	if not bool(grass["stopped"]) or int(grass["grass_wheels"]) < 4:
+		failures.append("grass braking test failed or had wrong surface")
 	var stats := {"handling": handling, "cities": _world.data["cities"].size(), "road_bins": _world._surface_bins.size(),
 		"spawn": str(spawn.origin), "travel_m": travel, "peak_speed_mps": peak_speed,
 		"grounded": _vehicle.get_grounded_wheel_count(), "tiles": _world._tiles.size(), "town_runs": town_runs, "road_runs": road_runs}
@@ -273,7 +285,7 @@ func _smoke_test() -> void:
 
 
 func _benchmark_surface(_position: Vector3) -> String:
-	return "asphalt"
+	return _benchmark_surface_name
 
 # Controlled, level dry asphalt, separate from map geometry. Entry speed is
 # seeded (not a 0-70 acceleration test) and braking ends at 1 m/s to avoid
@@ -328,10 +340,15 @@ func _handling_benchmark() -> Dictionary:
 	var chord := Vector2(turn_end.x - turn_start.x, turn_end.z - turn_start.z).length()
 	var denominator := 2.0 * absf(sin(deg_to_rad(heading) * 0.5))
 	var approx_radius := chord / maxf(denominator, 0.001)
-	var low_speed_turn: Dictionary = await _benchmark_turn_circle(pose)
-	var high_speed_turn: Dictionary = await _benchmark_high_speed(pose)
+	var low_speed_turn: Dictionary = await _benchmark_turn_circle(pose, 1.0)
+	var opposite_turn: Dictionary = await _benchmark_turn_circle(pose, -1.0)
+	var high_speed_turn: Dictionary = await _benchmark_high_speed(pose, 0.25)
+	var opposite_step: Dictionary = await _benchmark_high_speed(pose, -0.25)
+	var grass_braking: Dictionary = await _benchmark_grass_braking(pose)
 	_vehicle.set_input(0.0, 0.0, 0.0, false)
-	return {"low_speed_circle": low_speed_turn, "high_speed_step": high_speed_turn,
+	return {"low_speed_circle": low_speed_turn, "opposite_circle": opposite_turn,
+		"high_speed_step": high_speed_turn, "opposite_step": opposite_step,
+		"grass_braking": grass_braking,
 		"braking_start_kmh": initial_speed * 3.6,
 		"braking_end_mps": brake_end_speed,
 		"braking_stopped": stopped, "braking_distance_m": brake_start.distance_to(brake_end),
@@ -342,7 +359,7 @@ func _handling_benchmark() -> Dictionary:
 # Full-lock, low-speed circle. Ignore the initial half turn (steering ramp and
 # transient); then measure the centre-of-body path over a complete revolution.
 # This is NOT the manufacturer's kerb-to-kerb outer-wheel turning diameter.
-func _benchmark_turn_circle(pose: Transform3D) -> Dictionary:
+func _benchmark_turn_circle(pose: Transform3D, direction: float) -> Dictionary:
 	_vehicle.set_input(0.0, 0.0, 0.0, false)
 	_vehicle.reset_to(pose)
 	for frame in 120:
@@ -363,7 +380,7 @@ func _benchmark_turn_circle(pose: Transform3D) -> Dictionary:
 	for frame in 3600:
 		var speed := _vehicle.linear_velocity.length()
 		# Proportional speed hold, using only throttle, never reset velocity.
-		_vehicle.set_input(clampf(0.12 + (start_speed - speed) * 0.12, 0.0, 0.5), 0.0, 1.0, false)
+		_vehicle.set_input(clampf(0.12 + (start_speed - speed) * 0.12, 0.0, 0.5), 0.0, direction, false)
 		await get_tree().physics_frame
 		var yaw := _vehicle.global_rotation.y
 		total_yaw += angle_difference(previous_yaw, yaw)
@@ -382,7 +399,7 @@ func _benchmark_turn_circle(pose: Transform3D) -> Dictionary:
 			if absf(total_yaw - measurement_yaw) >= TAU:
 				complete = true
 				break
-	return {"complete": complete, "heading_change_deg": rad_to_deg(total_yaw),
+	return {"complete": complete, "steer": direction, "heading_change_deg": rad_to_deg(total_yaw),
 		"body_path_extent_x_m": high.x - low.x if complete else null,
 		"body_path_extent_z_m": high.y - low.y if complete else null,
 		"mean_speed_kmh": speed_sum / maxf(float(samples), 1.0) * 3.6,
@@ -391,7 +408,7 @@ func _benchmark_turn_circle(pose: Transform3D) -> Dictionary:
 
 # A repeatable 90 km/h steering step followed by release; no claim that the
 # step is a standard manoeuvre or proves subjective safety/stability.
-func _benchmark_high_speed(pose: Transform3D) -> Dictionary:
+func _benchmark_high_speed(pose: Transform3D, steer: float) -> Dictionary:
 	_vehicle.set_input(0.0, 0.0, 0.0, false)
 	_vehicle.reset_to(pose)
 	for frame in 120:
@@ -404,7 +421,7 @@ func _benchmark_high_speed(pose: Transform3D) -> Dictionary:
 	var min_up := 1.0
 	var min_grounded := 4
 	for frame in 240:
-		_vehicle.set_input(0.0, 0.0, 0.25 if frame < 120 else 0.0, false)
+		_vehicle.set_input(0.0, 0.0, steer if frame < 120 else 0.0, false)
 		await get_tree().physics_frame
 		var velocity := _vehicle.linear_velocity
 		var forward := -_vehicle.global_transform.basis.z
@@ -414,7 +431,42 @@ func _benchmark_high_speed(pose: Transform3D) -> Dictionary:
 			max_slip_deg = maxf(max_slip_deg, absf(rad_to_deg(horizontal_forward.angle_to(horizontal_velocity))))
 		min_up = minf(min_up, _vehicle.global_transform.basis.y.normalized().y)
 		min_grounded = mini(min_grounded, _vehicle.get_grounded_wheel_count())
-	return {"initial_speed_kmh": speed * 3.6, "steer": 0.25, "steer_s": 2.0,
+	return {"initial_speed_kmh": speed * 3.6, "steer": steer, "steer_s": 2.0,
 		"release_s": 2.0, "max_body_velocity_angle_deg": max_slip_deg,
 		"min_up_dot": min_up, "min_grounded_wheels": min_grounded,
 		"end_speed_kmh": _vehicle.linear_velocity.length() * 3.6}
+
+
+# Level synthetic grass, not a test drive over uneven terrain in the map.
+# The game maps off-road terrain to grass; it does not currently report dirt.
+func _benchmark_grass_braking(pose: Transform3D) -> Dictionary:
+	_benchmark_surface_name = "grass"
+	_vehicle.set_input(0.0, 0.0, 0.0, false)
+	_vehicle.reset_to(pose)
+	for frame in 120:
+		await get_tree().physics_frame
+	var grass_wheels := 0
+	for wheel in _vehicle._wheels:
+		if wheel.grounded and wheel.surface == "grass":
+			grass_wheels += 1
+	var speed := 50.0 / 3.6
+	_vehicle.linear_velocity = Vector3(0.0, 0.0, -speed)
+	for wheel in _vehicle._wheels:
+		wheel.angular_velocity = speed / WRS2Vehicle.WHEEL_RADIUS
+	var start := _vehicle.global_position
+	_vehicle.set_input(0.0, 1.0, 0.0, false)
+	var stopped := false
+	var frames := 0
+	for frame in 600:
+		await get_tree().physics_frame
+		frames += 1
+		if absf(float(_vehicle.get_drive_state()["speed_mps"])) < 1.0:
+			stopped = true
+			break
+	var distance := start.distance_to(_vehicle.global_position)
+	var end_speed := absf(float(_vehicle.get_drive_state()["speed_mps"]))
+	_vehicle.set_input(0.0, 0.0, 0.0, false)
+	_benchmark_surface_name = "asphalt"
+	return {"surface": "grass", "grass_wheels": grass_wheels, "start_kmh": 50.0,
+		"stopped": stopped, "end_mps": end_speed, "distance_m": distance,
+		"time_s": float(frames) / 60.0}
