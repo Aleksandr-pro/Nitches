@@ -269,8 +269,11 @@ func _smoke_test() -> void:
 		failures.append("steering directions did not turn oppositely")
 	if float(opposite_step["min_up_dot"]) < 0.8 or int(opposite_step["min_grounded_wheels"]) < 2:
 		failures.append("opposite high-speed step lost basic stability")
-	if not bool(grass["stopped"]) or int(grass["grass_wheels"]) < 4:
+	var asphalt_50: Dictionary = handling["asphalt_50_braking"]
+	if not bool(grass["stopped"]) or int(grass["surface_wheels"]) < 4:
 		failures.append("grass braking test failed or had wrong surface")
+	if not bool(asphalt_50["stopped"]) or int(asphalt_50["surface_wheels"]) < 4:
+		failures.append("asphalt 50 km/h test failed or had wrong surface")
 	var stats := {"handling": handling, "cities": _world.data["cities"].size(), "road_bins": _world._surface_bins.size(),
 		"spawn": str(spawn.origin), "travel_m": travel, "peak_speed_mps": peak_speed,
 		"grounded": _vehicle.get_grounded_wheel_count(), "tiles": _world._tiles.size(), "town_runs": town_runs, "road_runs": road_runs}
@@ -344,11 +347,12 @@ func _handling_benchmark() -> Dictionary:
 	var opposite_turn: Dictionary = await _benchmark_turn_circle(pose, -1.0)
 	var high_speed_turn: Dictionary = await _benchmark_high_speed(pose, 0.25)
 	var opposite_step: Dictionary = await _benchmark_high_speed(pose, -0.25)
-	var grass_braking: Dictionary = await _benchmark_grass_braking(pose)
+	var asphalt_50: Dictionary = await _benchmark_surface_braking(pose, "asphalt")
+	var grass_braking: Dictionary = await _benchmark_surface_braking(pose, "grass")
 	_vehicle.set_input(0.0, 0.0, 0.0, false)
 	return {"low_speed_circle": low_speed_turn, "opposite_circle": opposite_turn,
 		"high_speed_step": high_speed_turn, "opposite_step": opposite_step,
-		"grass_braking": grass_braking,
+		"grass_braking": grass_braking, "asphalt_50_braking": asphalt_50,
 		"braking_start_kmh": initial_speed * 3.6,
 		"braking_end_mps": brake_end_speed,
 		"braking_stopped": stopped, "braking_distance_m": brake_start.distance_to(brake_end),
@@ -437,18 +441,18 @@ func _benchmark_high_speed(pose: Transform3D, steer: float) -> Dictionary:
 		"end_speed_kmh": _vehicle.linear_velocity.length() * 3.6}
 
 
-# Level synthetic grass, not a test drive over uneven terrain in the map.
-# The game maps off-road terrain to grass; it does not currently report dirt.
-func _benchmark_grass_braking(pose: Transform3D) -> Dictionary:
-	_benchmark_surface_name = "grass"
+# Same 50 km/h test on level synthetic surfaces, not a map drive. The game
+# maps off-road terrain to grass; it does not currently report dirt.
+func _benchmark_surface_braking(pose: Transform3D, surface: String) -> Dictionary:
+	_benchmark_surface_name = surface
 	_vehicle.set_input(0.0, 0.0, 0.0, false)
 	_vehicle.reset_to(pose)
 	for frame in 120:
 		await get_tree().physics_frame
-	var grass_wheels := 0
+	var surface_wheels := 0
 	for wheel in _vehicle._wheels:
-		if wheel.grounded and wheel.surface == "grass":
-			grass_wheels += 1
+		if wheel.grounded and wheel.surface == surface:
+			surface_wheels += 1
 	var speed := 50.0 / 3.6
 	_vehicle.linear_velocity = Vector3(0.0, 0.0, -speed)
 	for wheel in _vehicle._wheels:
@@ -467,6 +471,6 @@ func _benchmark_grass_braking(pose: Transform3D) -> Dictionary:
 	var end_speed := absf(float(_vehicle.get_drive_state()["speed_mps"]))
 	_vehicle.set_input(0.0, 0.0, 0.0, false)
 	_benchmark_surface_name = "asphalt"
-	return {"surface": "grass", "grass_wheels": grass_wheels, "start_kmh": 50.0,
+	return {"surface": surface, "surface_wheels": surface_wheels, "start_kmh": 50.0,
 		"stopped": stopped, "end_mps": end_speed, "distance_m": distance,
 		"time_s": float(frames) / 60.0}
