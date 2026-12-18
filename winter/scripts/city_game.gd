@@ -201,9 +201,44 @@ func _smoke_test() -> void:
 		town_runs.append({"name": town["name"], "grounded": grounded, "travel_m": town_travel})
 		if grounded < 4 or town_travel < 2.0:
 			failures.append("town %d lacks drivable street" % index)
+	# The archive also contains intercity road ribbons over carved terrain. Check
+	# actual contact height and drive along one country road and one highway.
+	var road_runs: Array = []
+	for chain_index: int in [0, 1]:
+		var chain: Dictionary = _world.data["chains"][chain_index]
+		var xs: Array = chain["x"]
+		var ys: Array = chain["y"]
+		var zs: Array = chain["z"]
+		var i := int(xs.size() / 2)
+		var road_point := Vector3(xs[i], ys[i], zs[i])
+		var direction := Vector3(float(xs[i + 1]) - float(xs[i - 1]), 0.0, float(zs[i + 1]) - float(zs[i - 1])).normalized()
+		_world._ensure_area(road_point, true)
+		await get_tree().physics_frame
+		var query := PhysicsRayQueryParameters3D.create(road_point + Vector3.UP * 20.0, road_point - Vector3.UP * 20.0, 1, [_vehicle.get_rid()])
+		var hit := space.intersect_ray(query)
+		var error := INF
+		if not hit.is_empty():
+			var hit_position: Vector3 = hit["position"]
+			error = hit_position.y - road_point.y
+		if hit.is_empty() or absf(error) > 1.5:
+			failures.append("intercity road %d contact height %.2f" % [chain_index, error])
+		_vehicle.reset_to(Transform3D(Basis.looking_at(direction, Vector3.UP), road_point + Vector3.UP * 0.9))
+		_vehicle.set_input(0.0, 0.0, 0.0, false)
+		for frame in 105:
+			await get_tree().physics_frame
+		var grounded := _vehicle.get_grounded_wheel_count()
+		var road_start := _vehicle.global_position
+		_vehicle.set_input(0.55, 0.0, 0.0, false)
+		for frame in 120:
+			await get_tree().physics_frame
+		_vehicle.set_input(0.0, 0.0, 0.0, false)
+		var road_travel := road_start.distance_to(_vehicle.global_position)
+		road_runs.append({"kind": chain["kind"], "grounded": grounded, "travel_m": road_travel, "contact_error_m": error})
+		if grounded < 3 or road_travel < 2.0:
+			failures.append("intercity road %d not drivable" % chain_index)
 	var stats := {"cities": _world.data["cities"].size(), "road_bins": _world._surface_bins.size(),
 		"spawn": str(spawn.origin), "travel_m": travel, "peak_speed_mps": peak_speed,
-		"grounded": _vehicle.get_grounded_wheel_count(), "tiles": _world._tiles.size(), "town_runs": town_runs}
+		"grounded": _vehicle.get_grounded_wheel_count(), "tiles": _world._tiles.size(), "town_runs": town_runs, "road_runs": road_runs}
 	if int(stats["cities"]) != 6 or int(stats["road_bins"]) < 20:
 		failures.append("imported map incomplete")
 	if failures.is_empty():

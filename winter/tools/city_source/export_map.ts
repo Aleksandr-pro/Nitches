@@ -71,7 +71,7 @@ natureInstances.push(instances(natural[natural.length - 1], 'bush'));
 const metadata = {
   format: 1, size_m: 8000, segments: 1280, height_format: 'float32-le',
   cities: world.cities.map(c => ({ ...c, parks: [...c.parks] })),
-  chains: world.chains.map(c => ({kind:c.kind, width:c.width, x:Array.from(c.x), z:Array.from(c.z)})),
+  chains: world.chains.map(c => ({kind:c.kind, width:c.width, x:Array.from(c.x), y:Array.from(c.y), z:Array.from(c.z)})),
   roads: roadMeshes, buildings, nature: natureInstances,
   prototypes: { pine: geometry(prototypes.pineHi), broadleaf: geometry(prototypes.broadHi) },
 };

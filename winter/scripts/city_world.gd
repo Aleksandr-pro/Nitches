@@ -8,7 +8,9 @@ const GRID := 1280
 const SIDE := 1281
 const CELL := 6.25
 const TILE := 500.0
-const TILE_STEPS := 40
+# Same 6.25 m spacing as the source height field: decimating to 12.5 m can
+# lift coarse terrain above a carved mountain road and bury its collider.
+const TILE_STEPS := 80
 const ACTIVE_RADIUS := 2
 var _heights := PackedFloat32Array()
 var data: Dictionary
@@ -224,13 +226,21 @@ func _build_terrain(tile: Vector2i) -> void:
 			elif n.y < 0.78 or y > 260.0:
 				c = Color(1.5, 1.45, 1.4)
 			colours.append(c)
+	indices.resize(TILE_STEPS * TILE_STEPS * 6)
+	var ii := 0
 	for z in TILE_STEPS:
 		for x in TILE_STEPS:
 			var a := z * count + x
 			var b := a + 1
 			var c := a + count
 			var d := c + 1
-			indices.append_array(PackedInt32Array([a, c, b, b, c, d]))
+			indices[ii] = a
+			indices[ii + 1] = c
+			indices[ii + 2] = b
+			indices[ii + 3] = b
+			indices[ii + 4] = c
+			indices[ii + 5] = d
+			ii += 6
 	var arrays: Array = []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = vertices

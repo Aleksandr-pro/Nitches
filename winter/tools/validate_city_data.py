@@ -14,6 +14,7 @@ assert len(raw) == (data['segments'] + 1) ** 2 * 4
 heights = struct.iter_unpack('<f', raw)
 assert all(math.isfinite(item[0]) for item in heights)
 assert len(data['cities']) == 6
+assert data['chains'] and all(len(c['x']) == len(c['y']) == len(c['z']) and len(c['x']) > 1 for c in data['chains'])
 assert [r['type'] for r in data['roads']] == [
     'highway', 'country', 'street', 'junction', 'crosswalk', 'pavement', 'park'
 ]
